@@ -16,11 +16,14 @@ import (
 	"syscall"
 	"time"
 
+	"ilapor/backend/internal/analysis"
 	"ilapor/backend/internal/config"
+	"ilapor/backend/internal/jobs"
 	"ilapor/backend/internal/platform/clock"
 	"ilapor/backend/internal/platform/database"
 	"ilapor/backend/internal/platform/httpx"
 	"ilapor/backend/internal/platform/logging"
+	"ilapor/backend/internal/report"
 	"ilapor/backend/internal/storage"
 )
 
@@ -190,7 +193,7 @@ func main() {
 		}
 	}()
 
-	// Goroutine 2: Foundation heartbeat loop (business job runners added in Phase 2/4/5/6)
+	// Goroutine 2: Foundation heartbeat loop
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -199,7 +202,7 @@ func main() {
 				logger.Error("worker loop panic", slog.Any("panic", r))
 			}
 		}()
-		logger.Info("starting ilapor background worker foundation", slog.Any("config", cfg.SafeSummary()))
+		logger.Info("starting ilapor background worker", slog.Any("config", cfg.SafeSummary()))
 
 		ticker := time.NewTicker(cfg.WorkerHeartbeatInterval)
 		defer ticker.Stop()
@@ -214,6 +217,74 @@ func main() {
 			}
 		}
 	}()
+
+	// Wire Job Queue, Report Service, MockAnalyzer, and AI Runner / Reaper roles
+	clk := clock.RealClock{}
+	slaPolicy := report.SLAPolicy{
+		ManualReview: cfg.SLAManualReview,
+		P5Response:   cfg.SLAP5Response,
+		P5Resolution: cfg.SLAP5Resolution,
+		P4Response:   cfg.SLAP4Response,
+		P4Resolution: cfg.SLAP4Resolution,
+		P3Response:   cfg.SLAP3Response,
+		P3Resolution: cfg.SLAP3Resolution,
+		P2Response:   cfg.SLAP2Response,
+		P2Resolution: cfg.SLAP2Resolution,
+		P1Response:   cfg.SLAP1Response,
+		P1Resolution: cfg.SLAP1Resolution,
+	}
+	repRepo := report.NewRepository(db)
+	repSvc := report.NewService(repRepo, store, clk, slaPolicy, cfg.UploadMaxBytes, cfg.UploadMaxFiles)
+
+	jobRepo := jobs.NewRepository(db, clk)
+	analysisRepo := analysis.NewRepository(db)
+	analyzer := analysis.NewMockAnalyzer()
+
+	aiRunner := analysis.NewRunner(jobRepo, analysisRepo, repSvc, analyzer, store, clk, logger, analysis.RunnerConfig{
+		WorkerID:       jobs.NewWorkerID(),
+		Concurrency:    cfg.WorkerAIConcurrency,
+		PollInterval:   cfg.AIPollInterval,
+		ReaperInterval: cfg.JobReaperInterval,
+		JobLease:       cfg.AIJobLease,
+		AnalyzeTimeout: cfg.AITimeout,
+		RetryBase:      cfg.AIRetryBase,
+		RetryMax:       cfg.AIRetryMax,
+		MaxPhotoBytes:  cfg.UploadMaxBytes,
+	})
+
+	hasRole := func(target string) bool {
+		for _, r := range cfg.WorkerRoles {
+			if strings.EqualFold(strings.TrimSpace(r), target) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if hasRole("ai") {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			logger.Info("starting worker AI job runner role",
+				slog.String("worker_id", aiRunner.WorkerID()),
+				slog.Int("concurrency", cfg.WorkerAIConcurrency),
+				slog.String("provider", cfg.AIProvider),
+			)
+			aiRunner.RunAIRunnerLoop(ctx)
+		}()
+	}
+
+	if hasRole("reaper") {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			logger.Info("starting worker stuck-job reaper role",
+				slog.String("worker_id", aiRunner.WorkerID()),
+				slog.String("interval", cfg.JobReaperInterval.String()),
+			)
+			aiRunner.RunReaperLoop(ctx)
+		}()
+	}
 
 	<-ctx.Done()
 	logger.Info("shutdown signal received, stopping worker")

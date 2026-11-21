@@ -324,6 +324,10 @@ func (r *Repository) List(ctx context.Context, filter ListFilter) ([]Report, int
 	if filter.SLABreached != nil {
 		slaBreachedParam = *filter.SLABreached
 	}
+	var assignedTechParam any
+	if filter.AssignedTechnicianID != nil && strings.TrimSpace(*filter.AssignedTechnicianID) != "" {
+		assignedTechParam = strings.TrimSpace(*filter.AssignedTechnicianID)
+	}
 
 	const whereClause = `
 		 WHERE ($1::uuid IS NULL OR r.reporter_id = $1)
@@ -355,6 +359,7 @@ func (r *Repository) List(ctx context.Context, filter ListFilter) ([]Report, int
 		           )
 		       )
 		   )
+		   AND ($11::uuid IS NULL OR r.assigned_technician_id = $11)
 	`
 
 	var total int
@@ -364,6 +369,7 @@ func (r *Repository) List(ctx context.Context, filter ListFilter) ([]Report, int
 	`+whereClause,
 		reporterParam, statusParam, aiStatusParam, categoryParam,
 		priorityParam, qParam, fromParam, toParam, slaBreachedParam, filter.Now,
+		assignedTechParam,
 	).Scan(&total)
 	if err != nil {
 		return nil, 0, fmt.Errorf("count reports: %w", err)
@@ -376,11 +382,11 @@ func (r *Repository) List(ctx context.Context, filter ListFilter) ([]Report, int
 		  LEFT JOIN technicians t ON t.id = r.assigned_technician_id
 	`+whereClause+`
 		 ORDER BY r.created_at DESC, r.ticket_number DESC
-		 LIMIT $11 OFFSET $12
+		 LIMIT $12 OFFSET $13
 	`,
 		reporterParam, statusParam, aiStatusParam, categoryParam,
 		priorityParam, qParam, fromParam, toParam, slaBreachedParam, filter.Now,
-		filter.PageSize, offset,
+		assignedTechParam, filter.PageSize, offset,
 	)
 	if err != nil {
 		return nil, 0, fmt.Errorf("query reports list: %w", err)

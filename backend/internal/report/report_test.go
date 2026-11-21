@@ -328,6 +328,9 @@ func (m *memoryReportStore) List(_ context.Context, filter ListFilter) ([]Report
 		if filter.ReporterID != nil && rep.ReporterID != *filter.ReporterID {
 			continue
 		}
+		if filter.AssignedTechnicianID != nil && (rep.AssignedTechnicianID == nil || *rep.AssignedTechnicianID != *filter.AssignedTechnicianID) {
+			continue
+		}
 		if filter.Status != "" && rep.Status != filter.Status {
 			continue
 		}

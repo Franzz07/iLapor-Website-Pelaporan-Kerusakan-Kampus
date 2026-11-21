@@ -43,8 +43,14 @@ type Config struct {
 	WorkerHeartbeatInterval time.Duration
 	JobReaperInterval       time.Duration
 
-	// External integration flags (foundation only; no real calls in Phase 1)
+	// External integration flags & AI job runner settings
 	AIProvider      string
+	AITimeout       time.Duration
+	AIMaxAttempts   int
+	AIRetryBase     time.Duration
+	AIRetryMax      time.Duration
+	AIJobLease      time.Duration
+	AIPollInterval  time.Duration
 	TelegramEnabled bool
 
 	// SLA 24/7 calendar policy durations (configurable via env for demo)
@@ -143,6 +149,12 @@ func LoadFromLookup(lookup LookupFunc) (Config, error) {
 		WorkerHeartbeatInterval: getDur("WORKER_HEARTBEAT_INTERVAL", 10*time.Second),
 		JobReaperInterval:       getDur("JOB_REAPER_INTERVAL", 30*time.Second),
 		AIProvider:              getStr("AI_PROVIDER", "mock"),
+		AITimeout:               getDur("AI_TIMEOUT", 30*time.Second),
+		AIMaxAttempts:           getInt("AI_MAX_ATTEMPTS", 3),
+		AIRetryBase:             getDur("AI_RETRY_BASE", 10*time.Second),
+		AIRetryMax:              getDur("AI_RETRY_MAX", 120*time.Second),
+		AIJobLease:              getDur("AI_JOB_LEASE", 90*time.Second),
+		AIPollInterval:          getDur("AI_POLL_INTERVAL", 2*time.Second),
 		TelegramEnabled:         strings.EqualFold(getStr("TELEGRAM_ENABLED", "false"), "true"),
 		SLAManualReview:         getDur("SLA_MANUAL_REVIEW", 15*time.Minute),
 		SLAP5Response:           getDur("SLA_P5_RESPONSE", 15*time.Minute),

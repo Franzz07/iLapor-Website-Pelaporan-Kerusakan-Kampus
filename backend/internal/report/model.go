@@ -487,16 +487,17 @@ type ClassificationChangeEntry struct {
 
 // ListFilter defines filtering and pagination parameters for listing reports.
 type ListFilter struct {
-	ReporterID  *string
-	Status      string
-	AIStatus    string
-	Category    string
-	Priority    *int
-	Query       string
-	From        *time.Time
-	To          *time.Time
-	SLABreached *bool
-	Page        int
-	PageSize    int
-	Now         time.Time
+	ReporterID           *string
+	AssignedTechnicianID *string
+	Status               string
+	AIStatus             string
+	Category             string
+	Priority             *int
+	Query                string
+	From                 *time.Time
+	To                   *time.Time
+	SLABreached          *bool
+	Page                 int
+	PageSize             int
+	Now                  time.Time
 }

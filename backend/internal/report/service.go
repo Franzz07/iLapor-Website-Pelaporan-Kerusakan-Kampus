@@ -312,6 +312,49 @@ func (s *Service) List(ctx context.Context, caller auth.User, filter ListFilter)
 	return s.store.List(ctx, filter)
 }
 
+// ListForTechnician returns tasks for the authenticated active technician:
+// - scope="available" (default): DISPATCHED reports matching the technician's specialization
+// - scope="mine": reports assigned to the technician
+func (s *Service) ListForTechnician(ctx context.Context, caller auth.User, scope string, page, pageSize int) ([]Report, int, error) {
+	if caller.Role != auth.RoleTechnician {
+		return nil, 0, ErrForbiddenReportAccess
+	}
+	techID, spec, isActive, err := s.store.GetTechnicianAccessByUserID(ctx, caller.ID)
+	if err != nil || !isActive || techID == "" {
+		return nil, 0, ErrForbiddenReportAccess
+	}
+
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	filter := ListFilter{
+		Page:     page,
+		PageSize: pageSize,
+		Now:      s.clk.Now(),
+	}
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "mine":
+		filter.AssignedTechnicianID = &techID
+	case "available", "":
+		filter.Status = StatusDispatched
+		filter.Category = spec
+	default:
+		return nil, 0, &ValidationError{
+			Fields: []httpx.FieldError{
+				{Field: "scope", Message: "scope harus 'available' atau 'mine'"},
+			},
+		}
+	}
+	return s.store.List(ctx, filter)
+}
+
 // ListHistory returns the chronological status history of reportID if caller is authorized to view the report.
 func (s *Service) ListHistory(ctx context.Context, caller auth.User, reportID string) ([]StatusHistoryEntry, error) {
 	if _, err := s.GetByID(ctx, caller, reportID); err != nil {

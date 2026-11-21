@@ -64,7 +64,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/admin/reports/{id}/reassign", adminOnly(http.HandlerFunc(h.handleAdminReassign)))
 	mux.Handle("POST /api/v1/admin/reports/{id}/reopen", adminOnly(http.HandlerFunc(h.handleAdminReopen)))
 
-	// Technician task routes (claim, start, complete)
+	// Technician task routes (list available/mine, claim, start, complete)
+	mux.Handle("GET /api/v1/technician/tasks", techOnly(http.HandlerFunc(h.handleTechListTasks)))
 	mux.Handle("POST /api/v1/technician/tasks/{id}/claim", techOnly(http.HandlerFunc(h.handleTechClaim)))
 	mux.Handle("POST /api/v1/technician/tasks/{id}/start", techOnly(http.HandlerFunc(h.handleTechStart)))
 	mux.Handle("POST /api/v1/technician/tasks/{id}/complete", techOnly(http.HandlerFunc(h.handleTechComplete)))
@@ -521,6 +522,38 @@ func (h *Handler) handleAdminReopen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"data": rep})
+}
+
+func (h *Handler) handleTechListTasks(w http.ResponseWriter, r *http.Request) {
+	caller, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		httpx.WriteError(w, r, http.StatusUnauthorized, "UNAUTHENTICATED", "Autentikasi diperlukan.", nil)
+		return
+	}
+	q := r.URL.Query()
+	scope := strings.TrimSpace(q.Get("scope"))
+	if scope == "" {
+		scope = "available"
+	}
+	page := parsePositiveInt(q.Get("page"), 1)
+	pageSize := parsePositiveInt(q.Get("page_size"), 20)
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	list, total, err := h.svc.ListForTechnician(r.Context(), caller, scope, page, pageSize)
+	if err != nil {
+		h.writeReportError(w, r, "technician list tasks failed", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": list,
+		"meta": map[string]any{
+			"page":      page,
+			"page_size": pageSize,
+			"total":     total,
+		},
+	})
 }
 
 func (h *Handler) handleTechClaim(w http.ResponseWriter, r *http.Request) {

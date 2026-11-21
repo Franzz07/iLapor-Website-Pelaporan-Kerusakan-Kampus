@@ -2,7 +2,7 @@
 
 Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.js + TypeScript, Go API & Background Worker, PostgreSQL, Gemini AI, dan Telegram Bot).
 
-> **Status Saat Ini:** Phase 2.4 — Report Module (Migration Layer, Auth & Idempotent Seeder, Attachment Module, Technician Module, serta Report Module dengan State Machine, Atomic Claim `FOR SHARE`, Klasifikasi Manual/Koreksi Admin + Audit Trail `[D-25]`, dan Integrasi BEFORE Attachment).
+> **Status Saat Ini:** Phase 2.5 — Job Queue, Mock AI Analyzer & Worker AI Runner (Migration Layer, Auth & Idempotent Seeder, Attachment Module, Technician Module, Report Module, PostgreSQL Job Queue `SKIP LOCKED` + Reaper, serta Worker AI Runner dengan `MockAnalyzer`).
 
 ---
 
@@ -241,5 +241,23 @@ docker compose exec api /app/seed
   - `PATCH /api/v1/admin/reports/{id}/classification` (`ADMIN`) — Penetapan manual atau koreksi klasifikasi AI dengan alasan audit wajib.
   - `GET /api/v1/admin/reports/{id}/classification-changes` (`ADMIN`) — Riwayat audit perubahan klasifikasi laporan.
   - `POST /api/v1/admin/reports/{id}/reject`, `POST /api/v1/admin/reports/{id}/reassign`, `POST /api/v1/admin/reports/{id}/reopen` (`ADMIN`) — Aksi moderasi & siklus hidup laporan oleh admin.
+
+---
+
+## 11. Job Queue, Mock AI Analyzer, & Worker AI Runner (`internal/jobs` & `internal/analysis`)
+
+- **Antrian Job PostgreSQL (`internal/jobs` — `[D-06]`):**
+  - **Atomic Claim (`ClaimNext`):** Menggunakan `FOR UPDATE SKIP LOCKED` untuk mengklaim 1 job `QUEUED` yang `run_at <= now()`, memperbarui `status = 'PROCESSING'`, `locked_by = <worker_id>`, `locked_at = now()`, `lease_expires_at = now() + AI_JOB_LEASE`, dan `attempts = attempts + 1` secara atomik. Mencegah dua instance worker memproses job yang sama.
+  - **Deduplication (`Enqueue`):** Menggunakan `ON CONFLICT (dedupe_key) DO NOTHING` (contoh: `ai:<report_id>:1`) sehingga job analisis untuk laporan yang sama tidak pernah terduplikasi.
+  - **Fencing & Retry Exponential Backoff (`Complete` & `FailOrRetry`):** Setiap penyelesaian (`status = 'DONE'`) atau kegagalan memeriksa `WHERE id = $1 AND status = 'PROCESSING' AND locked_by = $2`. Jika gagal sementara dan `attempts < max_attempts`, job dikembalikan ke `status = 'QUEUED'` dengan backoff eksponensial `min(AI_RETRY_BASE * 2^(attempts-1), AI_RETRY_MAX)`. Jika `attempts >= max_attempts`, job ditandai `status = 'FAILED'`. Pesan error disanitasi (`SanitizeErrorMessage`) agar tidak pernah membocorkan URL database atau rahasia.
+  - **Stuck Job Reaper (`ReapStuck`):** Memulihkan job yang terjebak di `status = 'PROCESSING'` ketika `lease_expires_at < now()` (misalnya akibat container worker crash/OOM) menggunakan `FOR UPDATE SKIP LOCKED`.
+- **Mock AI Analyzer (`internal/analysis/analyzer.go`):**
+  - Mendefinisikan interface `Analyzer` (`Analyze(ctx, Input) (Result, error)`) sehingga implementasi `MockAnalyzer` (Phase 2–3) dapat diganti dengan Gemini Analyzer pada Phase 4 tanpa mengubah worker runner.
+  - `MockAnalyzer` melakukan simulasi klasifikasi deterministik tanpa memanggil Gemini API eksternal dan tidak menerima data pribadi (PII) pelapor.
+  - `ValidateResult` memvalidasi secara ketat `location_category` (`CLASSROOM` / `PUBLIC_INFRASTRUCTURE`), `priority_score` (`1..5`), `damage_summary`, dan `priority_reason` sebelum hasil diterapkan.
+- **Integrasi Worker AI Runner (`internal/analysis/runner.go` & `cmd/worker/main.go`):**
+  - Worker berjalan sebagai proses/container terpisah (`tubes-worker-1`) yang menjalankan loop `RunAIRunnerLoop` (dengan konkurensi `WORKER_AI_CONCURRENCY` dan *panic recovery*) serta `RunReaperLoop`.
+  - Membaca foto `BEFORE` dari shared volume `/data/uploads` (`uploads_data`), mencatat setiap percobaan di tabel `ai_analyses` (`PROCESSING` → `COMPLETED` / `FAILED`), dan mendelegasikan perubahan status laporan sepenuhnya ke **`report.Service.ApplyAIClassification`** (yang melindungi keputusan manual admin dari *stale AI result*) atau **`report.Service.MarkNeedsReview`** (tanpa prioritas default 3 saat retry habis).
+
 
 
