@@ -75,8 +75,14 @@ Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.
 ## 4. Arsitektur Jaringan, Proxy Next.js, & Shared Volume
 
 - **Satu Origin (`[D-04]`, `[D-23]`):** Hanya container `frontend` yang mempublikasikan port ke host (`${FRONTEND_PORT:-3000}:3000`). Browser hanya mengakses `/api/*` pada origin frontend.
-- **Next.js Proxy (`rewrites()`):** `frontend/next.config.ts` meneruskan `/api/:path*` ke `${INTERNAL_API_URL}/api/:path*` (`http://api:8080/api/:path*`) di jaringan Docker `app_network`, dengan `experimental.proxyTimeout` **60 detik** (`API_PROXY_TIMEOUT_MS=60000`, margin 15 detik di atas timeout baca/tulis backend Go **45 detik**).
-  - *Catatan Evaluasi `rewrites()` vs Route Handler:* `rewrites()` bawaan Next.js meneruskan stream body (`multipart/form-data`) serta header `Cookie`/`Set-Cookie` secara transparan. Namun, aturan `rewrites()` dievaluasi saat `next build` (sehingga perubahan `INTERNAL_API_URL` memerlukan build arg/rebuild image). Jika pada Phase 2 dibutuhkan perubahan target URL murni saat runtime tanpa rebuild atau kontrol header khusus per-route, kita dapat beralih ke fallback Route Handler streaming `src/app/api/[...path]/route.ts` sesuai `[D-23]`.
+- **Next.js Proxy (`rewrites()`) & Trusted Proxy Client IP:**
+  - `frontend/next.config.ts` meneruskan `/api/:path*` ke `${INTERNAL_API_URL}/api/:path*` (`http://api:8080/api/:path*`) di jaringan Docker `app_network`, dengan `experimental.proxyTimeout` **60 detik** (`API_PROXY_TIMEOUT_MS=60000`, margin 15 detik di atas timeout baca/tulis backend Go **45 detik**).
+  - Karena `rewrites()` bawaan Next.js 15.1.6 (`proxy-request.js`) membuat instance `http-proxy` tanpa `xfwd: true`, container `frontend` memuat preload hook `frontend/trusted-proxy-preload.cjs` pada boundary `http.Server` Node.js yang menulis ulang `X-Forwarded-For` dan `X-Real-IP` dengan alamat TCP socket peer asli (`req.socket.remoteAddress`) serta menghapus header `X-Forwarded-For`/`Forwarded` palsu dari klien.
+  - Di sisi Go API, `TrustedProxyChecker` (`TRUSTED_PROXY_CIDRS`, default `127.0.0.1/32,::1/128,172.16.0.0/12`) hanya mempercayai `X-Forwarded-For` apabila `r.RemoteAddr` berasal dari reverse proxy aplikasi yang tepercaya dan mengambil entri **paling kanan** (*rightmost hop*), sehingga manipulasi header oleh klien tidak dapat melewati `LoginRateLimiter`.
+  - *Catatan Skalabilitas Rate Limiter:* `LoginRateLimiter` saat ini menyimpan bucket percobaan login di memori proses Go (sesuai untuk MVP Modular Monolith dengan 1 instance `api`). Apabila `api` dijalankan dalam beberapa replica di masa depan, penyimpanan rate limiter perlu dipindahkan ke shared/distributed storage (misalnya PostgreSQL atau Redis).
+- **Keamanan Cookie (`COOKIE_SECURE`):**
+  - Pada mode `APP_ENV=development` (HTTP lokal), `COOKIE_SECURE=false` diizinkan agar browser dapat mengirim cookie sesi melalui `http://localhost:3000`.
+  - Pada mode `APP_ENV=production` (HTTPS), `config.Load()` **mewajibkan** `COOKIE_SECURE=true` dan akan gagal start (*fail-fast*) dengan pesan error eksplisit bila `COOKIE_SECURE=false`. Cookie selalu menggunakan `HttpOnly`, `SameSite=Lax`, dan `Path=/`.
 - **Segmentasi Dua Jaringan Docker (`db_internal` & `app_network`):**
   - `db_internal` (`driver: bridge`, `internal: true`): hanya menghubungkan `postgres`, `api`, dan `worker`. Karena `internal: true` menonaktifkan default gateway/NAT keluar, `postgres` terisolasi penuh dari internet maupun dari container `frontend`.
   - `app_network` (`driver: bridge`, `internal: false`): menghubungkan `frontend`, `api`, dan `worker`. Mengizinkan `frontend` meneruskan request `/api/*` ke `api:8080`, serta mengizinkan `api` dan `worker` melakukan koneksi **outbound** ke layanan eksternal (Gemini API & Telegram Bot API pada Phase 4–5), sementara `api` dan `worker` tetap tidak mempublikasikan `ports:` ke host.
@@ -134,3 +140,20 @@ docker compose down -v
    # Kesiapan PostgreSQL
    docker compose exec postgres pg_isready -U ilapor -d ilapor
    ```
+
+---
+
+## 7. Cara Menjalankan Database Migration (Phase 2)
+
+File migrasi versioned terletak di `backend/migrations/` (`000001_init.up.sql` dan `000001_init.down.sql`) dan dieksekusi secara transaksional dengan **PostgreSQL advisory lock** melalui binary `/app/migrate` (tidak pernah menjalankan `down` secara otomatis saat startup):
+
+```bash
+# 1. Menjalankan seluruh migration yang belum diterapkan (transaksional)
+docker compose exec api /app/migrate up
+
+# 2. Memeriksa status dan versi migration yang sudah diterapkan di database
+docker compose exec api /app/migrate status
+
+# 3. Rollback 1 versi migration terakhir (wajib menyertakan -confirm-version=<versi_aktif>)
+docker compose exec api /app/migrate down -confirm-version=1
+```

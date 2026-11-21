@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -15,15 +16,20 @@ type Config struct {
 	AppEnv string
 
 	// HTTP API settings
-	HTTPAddr         string
-	HTTPReadTimeout  time.Duration
-	HTTPWriteTimeout time.Duration
-	HTTPIdleTimeout  time.Duration
-	ProxyTimeout     time.Duration
-	PublicOrigins    []string
+	HTTPAddr          string
+	HTTPReadTimeout   time.Duration
+	HTTPWriteTimeout  time.Duration
+	HTTPIdleTimeout   time.Duration
+	ProxyTimeout      time.Duration
+	PublicOrigins     []string
+	TrustedProxyCIDRs []string
 
 	// Database settings (secret)
 	DatabaseURL string
+
+	// Session & Cookie settings
+	SessionTTL   time.Duration
+	CookieSecure bool
 
 	// Shared storage settings
 	UploadDir      string
@@ -111,7 +117,10 @@ func LoadFromLookup(lookup LookupFunc) (Config, error) {
 		HTTPIdleTimeout:         getDur("HTTP_IDLE_TIMEOUT", 120*time.Second),
 		ProxyTimeout:            time.Duration(proxyTimeoutMs) * time.Millisecond,
 		PublicOrigins:           splitCSV(getStr("APP_PUBLIC_ORIGINS", "http://localhost:3000")),
+		TrustedProxyCIDRs:       splitCSV(getStr("TRUSTED_PROXY_CIDRS", "127.0.0.1/32,::1/128,172.16.0.0/12")),
 		DatabaseURL:             getStr("DATABASE_URL", ""),
+		SessionTTL:              getDur("SESSION_TTL", 24*time.Hour),
+		CookieSecure:            strings.EqualFold(getStr("COOKIE_SECURE", "false"), "true"),
 		UploadDir:               getStr("UPLOAD_DIR", "/data/uploads"),
 		UploadMaxBytes:          getInt64("UPLOAD_MAX_BYTES", 5*1024*1024),
 		UploadMaxFiles:          getInt("UPLOAD_MAX_FILES", 3),
@@ -132,6 +141,14 @@ func LoadFromLookup(lookup LookupFunc) (Config, error) {
 	}
 	if cfg.ProxyTimeout <= cfg.HTTPWriteTimeout {
 		errs = append(errs, fmt.Errorf("API_PROXY_TIMEOUT_MS (%s) must be greater than HTTP_WRITE_TIMEOUT (%s)", cfg.ProxyTimeout, cfg.HTTPWriteTimeout))
+	}
+	if isProductionEnv(cfg.AppEnv) && !cfg.CookieSecure {
+		errs = append(errs, errors.New("COOKIE_SECURE must be true when APP_ENV is production"))
+	}
+	for _, cidr := range cfg.TrustedProxyCIDRs {
+		if err := validateCIDROrIP(cidr); err != nil {
+			errs = append(errs, fmt.Errorf("invalid TRUSTED_PROXY_CIDRS entry %q: %w", cidr, err))
+		}
 	}
 
 	validRoles := map[string]bool{
@@ -161,6 +178,9 @@ func (c Config) SafeSummary() map[string]any {
 		"http_read_timeout":   c.HTTPReadTimeout.String(),
 		"http_write_timeout":  c.HTTPWriteTimeout.String(),
 		"proxy_timeout":       c.ProxyTimeout.String(),
+		"trusted_proxy_cidrs": c.TrustedProxyCIDRs,
+		"session_ttl":         c.SessionTTL.String(),
+		"cookie_secure":       c.CookieSecure,
 		"upload_dir":          c.UploadDir,
 		"upload_max_bytes":    c.UploadMaxBytes,
 		"upload_max_files":    c.UploadMaxFiles,
@@ -182,4 +202,24 @@ func splitCSV(s string) []string {
 		}
 	}
 	return out
+}
+
+func isProductionEnv(env string) bool {
+	norm := strings.ToLower(strings.TrimSpace(env))
+	return norm == "production" || norm == "prod"
+}
+
+func validateCIDROrIP(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return errors.New("empty CIDR or IP")
+	}
+	if strings.Contains(trimmed, "/") {
+		_, _, err := net.ParseCIDR(trimmed)
+		return err
+	}
+	if ip := net.ParseIP(trimmed); ip == nil {
+		return errors.New("not a valid IP address")
+	}
+	return nil
 }

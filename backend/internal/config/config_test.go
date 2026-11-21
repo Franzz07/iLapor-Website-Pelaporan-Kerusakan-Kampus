@@ -55,6 +55,36 @@ func TestLoadFromLookup(t *testing.T) {
 			},
 			wantErr: "unknown worker role",
 		},
+		{
+			name: "production with COOKIE_SECURE=false fails fast",
+			env: map[string]string{
+				"APP_ENV":       "production",
+				"COOKIE_SECURE": "false",
+				"DATABASE_URL":  "postgres://user:pass@postgres:5432/ilapor",
+			},
+			wantErr: "COOKIE_SECURE must be true when APP_ENV is production",
+		},
+		{
+			name: "production with COOKIE_SECURE=true succeeds",
+			env: map[string]string{
+				"APP_ENV":       "production",
+				"COOKIE_SECURE": "true",
+				"DATABASE_URL":  "postgres://user:pass@postgres:5432/ilapor",
+			},
+			check: func(t *testing.T, cfg Config) {
+				if !cfg.CookieSecure {
+					t.Error("expected CookieSecure=true in production")
+				}
+			},
+		},
+		{
+			name: "invalid TRUSTED_PROXY_CIDRS fails fast",
+			env: map[string]string{
+				"DATABASE_URL":        "postgres://user:pass@postgres:5432/ilapor",
+				"TRUSTED_PROXY_CIDRS": "127.0.0.1/32,not-a-cidr",
+			},
+			wantErr: "invalid TRUSTED_PROXY_CIDRS",
+		},
 	}
 
 	for _, tt := range tests {

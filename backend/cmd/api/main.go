@@ -15,6 +15,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"ilapor/backend/internal/auth"
 	"ilapor/backend/internal/config"
 	"ilapor/backend/internal/platform/clock"
 	"ilapor/backend/internal/platform/database"
@@ -185,7 +188,22 @@ func NewHandler(logger *slog.Logger, cfg config.Config, db ReadinessPinger, stor
 		mux.HandleFunc("GET "+path, readinessHandler)
 	}
 
-	return httpx.StandardMiddleware(logger, mux)
+	// Wire Auth module (/api/v1/auth/*) when backed by a live database pool
+	if pooler, ok := db.(interface{ Pool() *pgxpool.Pool }); ok && pooler.Pool() != nil {
+		authRepo := auth.NewRepository(pooler.Pool())
+		authSvc := auth.NewService(authRepo, clk, cfg.SessionTTL)
+		loginLimiter := auth.NewLoginRateLimiter(clk, 5, 15*time.Minute)
+		loginLimiter.SetTrustedProxies(auth.MustTrustedProxyChecker(cfg.TrustedProxyCIDRs))
+		authHandler := auth.NewHandler(authSvc, logger, cfg.CookieSecure, loginLimiter)
+		authHandler.RegisterRoutes(mux)
+	}
+
+	allowedOrigins := cfg.PublicOrigins
+	if len(allowedOrigins) == 0 {
+		allowedOrigins = []string{"http://localhost:3000"}
+	}
+
+	return httpx.StandardMiddleware(logger, auth.ValidateCSRFOrigin(allowedOrigins, mux))
 }
 
 func runHealthProbe(listenAddr string) error {

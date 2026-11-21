@@ -11,7 +11,8 @@ COPY . .
 
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api && \
     CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker && \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/seed ./cmd/seed
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/seed ./cmd/seed && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate
 
 # Stage 2: Minimal hardened runtime image
 FROM alpine:3.20 AS runtime
@@ -27,6 +28,7 @@ WORKDIR /app
 COPY --from=builder --chown=appuser:appgroup /out/api /app/api
 COPY --from=builder --chown=appuser:appgroup /out/worker /app/worker
 COPY --from=builder --chown=appuser:appgroup /out/seed /app/seed
+COPY --from=builder --chown=appuser:appgroup /out/migrate /app/migrate
 
 USER appuser
 
