@@ -128,13 +128,19 @@ func TestMigratorLifecycleAndSafety(t *testing.T) {
 		t.Fatalf("NewMigratorFromFS: %v", err)
 	}
 
+	totalMigrations := len(migrator.migrations)
+	if totalMigrations < 2 {
+		t.Fatalf("expected at least 2 migrations, got %d", totalMigrations)
+	}
+	highestVersion := migrator.migrations[totalMigrations-1].Version
+
 	// 1. Initial status should be PENDING
 	statuses, err := migrator.Status(ctx)
 	if err != nil {
 		t.Fatalf("initial Status: %v", err)
 	}
-	if len(statuses) != 1 || statuses[0].Applied {
-		t.Fatalf("expected 1 pending migration, got %+v", statuses)
+	if len(statuses) != totalMigrations || statuses[0].Applied {
+		t.Fatalf("expected %d pending migrations, got %+v", totalMigrations, statuses)
 	}
 
 	// 2. Apply Up from empty schema
@@ -142,8 +148,8 @@ func TestMigratorLifecycleAndSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first Up: %v", err)
 	}
-	if applied != 1 {
-		t.Fatalf("applied = %d, want 1", applied)
+	if applied != totalMigrations {
+		t.Fatalf("applied = %d, want %d", applied, totalMigrations)
 	}
 
 	// 3. Re-running Up must be idempotent (0 applied, no error)
@@ -160,15 +166,18 @@ func TestMigratorLifecycleAndSafety(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Status after Up: %v", err)
 	}
-	if !statuses[0].Applied || statuses[0].AppliedAt == nil {
-		t.Fatalf("expected migration 1 APPLIED with timestamp, got %+v", statuses[0])
+	for _, st := range statuses {
+		if !st.Applied || st.AppliedAt == nil {
+			t.Fatalf("expected migration %d APPLIED with timestamp, got %+v", st.Version, st)
+		}
 	}
 
-	// 5. Test failed migration rollback: version 2 creates a table then fails;
-	// neither the table nor version 2 in schema_migrations may persist.
+	// 5. Test failed migration rollback: next version creates a table then fails;
+	// neither the table nor the failing version in schema_migrations may persist.
+	failVer := highestVersion + 1
 	failingList := append([]Migration{}, migrator.migrations...)
 	failingList = append(failingList, Migration{
-		Version: 2,
+		Version: failVer,
 		Name:    "broken_migration",
 		UpSQL: `
 			CREATE TABLE temp_should_rollback (id int primary key);
@@ -178,10 +187,10 @@ func TestMigratorLifecycleAndSafety(t *testing.T) {
 	})
 	failingMigrator, err := NewMigrator(db.Pool(), failingList)
 	if err != nil {
-		t.Fatalf("NewMigrator with failing v2: %v", err)
+		t.Fatalf("NewMigrator with failing v%d: %v", failVer, err)
 	}
 	if _, err := failingMigrator.Up(ctx); err == nil {
-		t.Fatal("expected failing v2 migration to return error, got nil")
+		t.Fatal("expected failing migration to return error, got nil")
 	}
 
 	var rollbackTableExists bool
@@ -197,13 +206,13 @@ func TestMigratorLifecycleAndSafety(t *testing.T) {
 		t.Fatal("temp_should_rollback exists! Failed migration did not roll back its DDL transaction")
 	}
 
-	var v2Recorded bool
-	err = db.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = 2)`).Scan(&v2Recorded)
+	var failRecorded bool
+	err = db.Pool().QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, failVer).Scan(&failRecorded)
 	if err != nil {
-		t.Fatalf("check schema_migrations v2: %v", err)
+		t.Fatalf("check schema_migrations v%d: %v", failVer, err)
 	}
-	if v2Recorded {
-		t.Fatal("version 2 was recorded in schema_migrations despite migration failure")
+	if failRecorded {
+		t.Fatalf("version %d was recorded in schema_migrations despite migration failure", failVer)
 	}
 
 	// 6. Test unknown version & inconsistent state detection
@@ -233,13 +242,16 @@ func TestMigratorLifecycleAndSafety(t *testing.T) {
 		t.Fatalf("expected ErrDownVersionMismatch for confirmVersion=99, got %v", err)
 	}
 
-	// Correct confirmVersion=1 rolls back cleanly
-	rolledBack, err := migrator.DownLast(ctx, 1)
-	if err != nil {
-		t.Fatalf("DownLast(1): %v", err)
-	}
-	if rolledBack != 1 {
-		t.Fatalf("rolledBack = %d, want 1", rolledBack)
+	// Roll back all migrations one by one in reverse order
+	for i := totalMigrations - 1; i >= 0; i-- {
+		ver := migrator.migrations[i].Version
+		rolledBack, err := migrator.DownLast(ctx, ver)
+		if err != nil {
+			t.Fatalf("DownLast(%d): %v", ver, err)
+		}
+		if rolledBack != ver {
+			t.Fatalf("rolledBack = %d, want %d", rolledBack, ver)
+		}
 	}
 
 	// Calling DownLast when no migrations are applied returns ErrNoAppliedMigrations
@@ -249,7 +261,7 @@ func TestMigratorLifecycleAndSafety(t *testing.T) {
 
 	// Re-apply Up after DownLast to verify reproducibility
 	reApplied, err := migrator.Up(ctx)
-	if err != nil || reApplied != 1 {
+	if err != nil || reApplied != totalMigrations {
 		t.Fatalf("re-apply Up after DownLast: count=%d, err=%v", reApplied, err)
 	}
 }

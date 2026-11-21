@@ -2,7 +2,7 @@
 
 Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.js + TypeScript, Go API & Background Worker, PostgreSQL, Gemini AI, dan Telegram Bot).
 
-> **Status Saat Ini:** Phase 1 — Project Foundation (fondasi monorepo, Docker Compose, proxy satu origin `/api/*`, health/readiness check, dan shared volume penyimpanan foto).
+> **Status Saat Ini:** Phase 2.4 — Report Module (Migration Layer, Auth & Idempotent Seeder, Attachment Module, Technician Module, serta Report Module dengan State Machine, Atomic Claim `FOR SHARE`, Klasifikasi Manual/Koreksi Admin + Audit Trail `[D-25]`, dan Integrasi BEFORE Attachment).
 
 ---
 
@@ -143,9 +143,9 @@ docker compose down -v
 
 ---
 
-## 7. Cara Menjalankan Database Migration (Phase 2)
+## 7. Cara Menjalankan Database Migration & Seeder (Phase 2)
 
-File migrasi versioned terletak di `backend/migrations/` (`000001_init.up.sql` dan `000001_init.down.sql`) dan dieksekusi secara transaksional dengan **PostgreSQL advisory lock** melalui binary `/app/migrate` (tidak pernah menjalankan `down` secara otomatis saat startup):
+File migrasi versioned terletak di `backend/migrations/` (`000001_init.{up,down}.sql` dan `000002_technician_is_active.{up,down}.sql`) dan dieksekusi secara transaksional dengan **PostgreSQL advisory lock** melalui binary `/app/migrate` (tidak pernah menjalankan `down` secara otomatis saat startup):
 
 ```bash
 # 1. Menjalankan seluruh migration yang belum diterapkan (transaksional)
@@ -155,5 +155,91 @@ docker compose exec api /app/migrate up
 docker compose exec api /app/migrate status
 
 # 3. Rollback 1 versi migration terakhir (wajib menyertakan -confirm-version=<versi_aktif>)
-docker compose exec api /app/migrate down -confirm-version=1
+docker compose exec api /app/migrate down -confirm-version=2
+
+# 4. Menjalankan idempotent bootstrap admin seeder (membaca SEED_ADMIN_EMAIL & SEED_ADMIN_PASSWORD)
+docker compose exec api /app/seed
 ```
+
+---
+
+## 8. Attachment Module (`internal/attachment` & `internal/storage`)
+
+- **Batas Konfigurasi & Penyimpanan:**
+  - `UPLOAD_DIR` (default `/data/uploads`): shared Docker volume (`uploads_data`) yang di-mount ke container `api` dan `worker` dengan UID/GID non-root identik (`10001:10001`).
+  - `UPLOAD_MAX_BYTES` (default `5242880` / 5 MB per file): ditegakkan secara *streaming* (`http.MaxBytesReader` + `countingHashReader`), tidak mengandalkan header `Content-Length`.
+  - `UPLOAD_MAX_FILES` (default `3` per laporan per jenis `BEFORE` / `AFTER`): ditegakkan di dalam transaksi PostgreSQL dengan mengunci baris laporan (`SELECT id FROM reports WHERE id = $1 FOR UPDATE`).
+- **Format & Keamanan File:**
+  - Hanya menerima format gambar **`image/jpeg`** (`.jpg`), **`image/png`** (`.png`), dan **`image/webp`** (`.webp`) yang diverifikasi dari **magic bytes** (512 byte pertama), bukan dari ekstensi nama file atau header `Content-Type` klien.
+  - Nama file penyimpanan di disk dibangkitkan secara acak menggunakan **UUIDv4** (`before/<uuid>.<ext>` atau `after/<uuid>.<ext>`) dan menolak *overwrite* (`os.Link` atomic + `os.ErrExist`). Nama file asli klien disanitasi (`SanitizeOriginalFilename`) dari karakter path traversal (`..`, `/`, `\`) dan hanya disimpan sebagai metadata tampilan.
+  - **Kompensasi Kegagalan Transaksi:** Apabila penulisan file ke `/data/uploads` berhasil tetapi transaksi penyimpanan metadata di PostgreSQL gagal, service otomatis menjalankan kompensasi `storage.Delete()` agar tidak ada file yatim (*orphan file*) yang tertinggal di volume.
+  - **Integritas Download:** Endpoint download memverifikasi bahwa ukuran byte, magic bytes MIME type, dan digest `SHA-256` file di disk cocok dengan metadata di PostgreSQL, serta mengirim header `X-Content-Type-Options: nosniff` dan `Content-Disposition: inline; filename="attachment-<id>.<ext>"`.
+- **Aturan Sinkronisasi Assignment & Otorisasi Transaksional (`report_assignments` & `reports`):**
+  - Sumber kebenaran penugasan teknisi menggunakan tabel **`report_assignments`** (`WHERE released_at IS NULL`, dilindungi partial unique index `report_assignments_active_uq`) yang wajib sinkron dengan kolom denormalisasi **`reports.assigned_technician_id`** dan **`reports.status IN ('ASSIGNED', 'IN_PROGRESS')`**.
+  - Untuk mencegah celah *Time-Of-Check to Time-Of-Use* (**TOCTOU** / *race condition*) saat teknisi dinonaktifkan atau laporan dipindahtugaskan di tengah proses unggah file, `SaveWithLimitTx` melakukan validasi ulang dan penguncian baris di dalam transaksi database dengan urutan penguncian kanonik bebas-*deadlock* (sesuai `backend-design.md §6`):
+    1. `SELECT is_active, onboarding_status FROM technicians WHERE id = $1 FOR SHARE`
+    2. `SELECT id, reporter_id, assigned_technician_id, status FROM reports WHERE id = $1 FOR UPDATE`
+    3. `SELECT technician_id FROM report_assignments WHERE report_id = $1 AND released_at IS NULL FOR SHARE`
+  - Apabila pada saat transaksi commit teknisi sudah dinonaktifkan atau assignment sudah berpindah ke teknisi lain, transaksi ditolak (`403 FORBIDDEN`) dan file yang sudah ditulis ke `/data/uploads` langsung dihapus melalui mekanisme kompensasi (`storage.Delete()`).
+- **Otorisasi & Endpoint:**
+  - `POST /api/v1/reports/{id}/attachments/before` — Unggah foto `BEFORE` (hanya `REPORTER` pemilik laporan).
+  - `POST /api/v1/reports/{id}/attachments/after` (atau `POST /api/v1/technician/tasks/{id}/after-photos`) — Unggah foto `AFTER` (hanya `TECHNICIAN` aktif yang memiliki assignment aktif di `report_assignments` dan `reports.assigned_technician_id`).
+  - `GET /api/v1/reports/{id}/attachments` — Daftar metadata lampiran laporan (`ADMIN`, `REPORTER` pemilik laporan, atau `TECHNICIAN` aktif yang ditugaskan).
+  - `GET /api/v1/reports/{id}/attachments/{attachmentId}` — Unduh/tampilkan file foto dengan verifikasi otorisasi & integritas metadata.
+  - `DELETE /api/v1/reports/{id}/attachments/{attachmentId}` — Hapus lampiran (`ADMIN` atau `REPORTER` pemilik laporan untuk foto `BEFORE`).
+
+---
+
+## 9. Technician Module (`internal/technician`)
+
+- **Spesialisasi Teknisi:**
+  - `CLASSROOM` — Fasilitas ruang kelas & akademik.
+  - `PUBLIC_INFRASTRUCTURE` — Fasilitas umum & infrastruktur kampus.
+  - Setiap teknisi memiliki satu spesialisasi (`CHECK (specialization IN ('CLASSROOM', 'PUBLIC_INFRASTRUCTURE'))`) dan status aktif (`is_active boolean NOT NULL DEFAULT true`). Teknisi nonaktif tidak memenuhi syarat (*ineligible*) untuk menerima penugasan maupun mengunggah foto `AFTER`.
+- **Provisioning Akun User `TECHNICIAN` oleh Admin (`api-design.md §2`):**
+  - Registrasi publik (`POST /api/v1/auth/register`) selalu memaksa role `REPORTER` untuk mencegah eskalasi privilese.
+  - Pembuatan teknisi melalui `POST /api/v1/admin/technicians` (khusus `ADMIN`) mendukung 3 mode provisioning sesuai `api-design.md`:
+    1. **Atomic Web Account + Technician Profile Provisioning:** Admin menyertakan `email` dan `password` (8–72 karakter) beserta `full_name` dan `specialization`. Dalam satu transaksi PostgreSQL, sistem membuat baris `users` baru dengan `role = 'TECHNICIAN'` (password di-hash dengan bcrypt cost 12) dan menautkannya ke baris `technicians` baru.
+    2. **Menautkan User `TECHNICIAN` yang Sudah Ada:** Admin menyertakan `user_id` dari akun yang sudah ber-role `TECHNICIAN` (menolak user ber-role `REPORTER`/`ADMIN` dengan `400 VALIDATION_ERROR`).
+    3. **Profil Teknisi Tanpa Akun Web (`user_id` kosong):** Untuk teknisi yang nantinya hanya beroperasi melalui Telegram Bot pada Phase 5.
+- **Otorisasi & Endpoint:**
+  - `POST /api/v1/admin/technicians` (`ADMIN`) — Membuat profil teknisi baru (+opsional provisioning akun web `TECHNICIAN` via `email` & `password` atau menautkan `user_id`).
+  - `GET /api/v1/admin/technicians?page=1&page_size=20&specialization=...&is_active=...` (`ADMIN`) — Daftar teknisi dengan filter dan paginasi.
+  - `GET /api/v1/admin/technicians/{id}` (`ADMIN`) — Detail profil teknisi.
+  - `PATCH /api/v1/admin/technicians/{id}` (`ADMIN`) — Memperbarui nama lengkap, spesialisasi, dan status aktif teknisi.
+  - `PATCH /api/v1/admin/technicians/{id}/status` (`ADMIN`) — Mengaktifkan atau menonaktifkan akun teknisi (`is_active: true/false`).
+  - `GET /api/v1/technician/profile` (`TECHNICIAN`) — Teknisi melihat profil miliknya sendiri.
+  - `PATCH /api/v1/technician/profile` (`TECHNICIAN`) — Teknisi memperbarui `full_name` miliknya sendiri (percobaan mengubah `specialization` atau `is_active` sendiri ditolak dengan `403 FORBIDDEN`).
+
+---
+
+## 10. Report Module (`internal/report`)
+
+- **Kategori & Skala Prioritas:**
+  - Kategori Lokasi (`location_category`): `CLASSROOM` dan `PUBLIC_INFRASTRUCTURE`.
+  - Skala Prioritas (`priority_score`): `1` sampai `5`.
+  - **Tanpa Prioritas Default pada `NEEDS_REVIEW` (`[D-22]`):** Apabila analisis AI gagal atau belum tersedia, `MarkNeedsReview` memindahkan status laporan ke `NEEDS_REVIEW` dengan `ai_status = 'FAILED'`, membiarkan `location_category = NULL` dan `priority_score = NULL` (tidak pernah menetapkan prioritas default 3), serta menjadwalkan `review_due_at = needs_review_at + SLA_MANUAL_REVIEW`.
+- **Pembuatan Laporan & Integrasi Foto `BEFORE`:**
+  - `POST /api/v1/reports` (`REPORTER`) menerima `multipart/form-data` (deskripsi, `location_note`, `latitude`, `longitude`, `gps_accuracy_m`, serta 1–3 foto `BEFORE`) maupun `application/json`.
+  - Identitas pelapor selalu diambil dari sesi terautentikasi (`caller.ID`), mengabaikan parameter `reporter_id` dari klien.
+  - Setiap file foto divalidasi secara streaming menggunakan `attachment.StreamValidateAndStore`. Penyimpanan baris `reports` (`SUBMITTED`, `ai_status = 'PENDING'`), metadata `report_attachments` (`BEFORE`), `report_status_history` awal, dan `jobs` (`AI_ANALYSIS`, `QUEUED`) dilakukan dalam **satu transaksi PostgreSQL**. Jika salah satu file tidak valid atau transaksi database gagal, seluruh file yang terlanjur ditulis langsung dihapus melalui mekanisme kompensasi (`storage.Delete()`).
+- **State Machine, Perlindungan Klasifikasi Manual, & Audit (`[D-25]`):**
+  - Seluruh transisi status divalidasi dengan `CanTransition(fromStatus, toStatus)` (transisi tidak sah ditolak dengan `409 INVALID_TRANSITION`) dan selalu dicatat secara transaksional di `report_status_history`.
+  - `ApplyAIClassification` hanya menerapkan hasil AI apabila laporan masih `SUBMITTED` dan `category_source IS NULL AND priority_source IS NULL`, sehingga hasil AI yang datang terlambat tidak pernah menimpa keputusan manual admin.
+  - `PATCH /api/v1/admin/reports/{id}/classification` (`ADMIN`) mencatat setiap penetapan manual atau koreksi kategori/prioritas ke **`report_classification_changes`** (nilai lama, nilai baru, sumber, aktor, alasan wajib 3–500 karakter) **dan** **`report_status_history`**, menghitung ulang `response_due_at` & `resolution_due_at` (kalender 24/7 dari `created_at`), serta otomatis melepas assignment aktif dan mengembalikan status ke `DISPATCHED` apabila kategori laporan yang sedang `ASSIGNED`/`IN_PROGRESS` diubah.
+- **Klaim Tugas Atomik & Penyelesaian Wajib Foto `AFTER`:**
+  - `POST /api/v1/technician/tasks/{id}/claim` (`TECHNICIAN` / `Service.Claim`): mengunci baris teknisi (`SELECT ... FROM technicians WHERE id = $1 FOR SHARE`), memverifikasi teknisi aktif dan kecocokan spesialisasi (`UPDATE reports ... WHERE id = $2 AND status = 'DISPATCHED' AND location_category = $3`), serta membuat baris aktif di `report_assignments` dan `report_status_history` dalam satu transaksi. Teknisi dengan spesialisasi tidak cocok ditolak dengan `403 SPECIALIZATION_MISMATCH`; klaim ganda ditolak dengan `409 ALREADY_CLAIMED`.
+  - `POST /api/v1/technician/tasks/{id}/start` (`TECHNICIAN` assignee): transisi `ASSIGNED → IN_PROGRESS`.
+  - `POST /api/v1/technician/tasks/{id}/complete` (`TECHNICIAN` assignee): transisi `IN_PROGRESS → COMPLETED`, wajib memiliki minimal 1 lampiran foto `AFTER` (ditolak dengan `409 AFTER_PHOTO_REQUIRED` bila belum ada).
+- **Endpoint Report Module:**
+  - `POST /api/v1/reports` (`REPORTER`) — Buat laporan kerusakan (+foto `BEFORE` & GPS/catatan lokasi).
+  - `GET /api/v1/reports` (`REPORTER` milik sendiri, `ADMIN` semua) — Daftar laporan dengan filter & paginasi.
+  - `GET /api/v1/reports/{id}` (`REPORTER` pemilik, `ADMIN`, `TECHNICIAN` assignee/spesialisasi sesuai) — Detail laporan beserta lampiran, lokasi (`maps_url`), klasifikasi, dan SLA.
+  - `GET /api/v1/reports/{id}/history` — Riwayat timeline status laporan.
+  - `PATCH /api/v1/reports/{id}/location` (`REPORTER` pemilik, selama `SUBMITTED`/`NEEDS_REVIEW`) — Perbarui lokasi GPS atau catatan lokasi.
+  - `GET /api/v1/admin/reports` & `GET /api/v1/admin/reports/{id}` (`ADMIN`) — Daftar & detail laporan untuk admin dengan filter lengkap (`status`, `ai_status`, `category`, `priority`, `q`, `from`, `to`, `sla_breached`).
+  - `PATCH /api/v1/admin/reports/{id}/classification` (`ADMIN`) — Penetapan manual atau koreksi klasifikasi AI dengan alasan audit wajib.
+  - `GET /api/v1/admin/reports/{id}/classification-changes` (`ADMIN`) — Riwayat audit perubahan klasifikasi laporan.
+  - `POST /api/v1/admin/reports/{id}/reject`, `POST /api/v1/admin/reports/{id}/reassign`, `POST /api/v1/admin/reports/{id}/reopen` (`ADMIN`) — Aksi moderasi & siklus hidup laporan oleh admin.
+
+

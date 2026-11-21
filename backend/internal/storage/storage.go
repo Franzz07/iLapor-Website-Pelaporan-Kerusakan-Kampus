@@ -10,11 +10,15 @@ import (
 	"strings"
 )
 
+// ErrKeyAlreadyExists is returned when attempting to Put a storage key that already exists on disk.
+var ErrKeyAlreadyExists = errors.New("storage key already exists")
+
 // Storage abstracts binary attachment persistence so API and Worker share access
 // via a mounted volume without storing large files as PostgreSQL bytea.
 type Storage interface {
 	Put(ctx context.Context, key string, r io.Reader) error
 	Open(ctx context.Context, key string) (io.ReadCloser, error)
+	Delete(ctx context.Context, key string) error
 	CheckHealth(ctx context.Context) error
 	BaseDir() string
 }
@@ -41,7 +45,7 @@ func (s *LocalStorage) BaseDir() string {
 	return s.baseDir
 }
 
-// Put writes the stream to key inside baseDir safely, preventing path traversal.
+// Put writes the stream to key inside baseDir safely, preventing path traversal and file overwrite.
 func (s *LocalStorage) Put(ctx context.Context, key string, r io.Reader) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("storage put context: %w", err)
@@ -49,6 +53,9 @@ func (s *LocalStorage) Put(ctx context.Context, key string, r io.Reader) error {
 	target, err := s.resolveSafePath(key)
 	if err != nil {
 		return err
+	}
+	if _, statErr := os.Stat(target); statErr == nil {
+		return fmt.Errorf("%w: %s", ErrKeyAlreadyExists, key)
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
 		return fmt.Errorf("mkdir parent for %s: %w", key, err)
@@ -72,8 +79,19 @@ func (s *LocalStorage) Put(ctx context.Context, key string, r io.Reader) error {
 	if err := os.Chmod(tmpPath, 0o640); err != nil {
 		return fmt.Errorf("chmod upload: %w", err)
 	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("commit upload %s: %w", key, err)
+
+	// Exclusive create / link to guarantee we never overwrite an existing file
+	if linkErr := os.Link(tmpPath, target); linkErr != nil {
+		if errors.Is(linkErr, os.ErrExist) {
+			return fmt.Errorf("%w: %s", ErrKeyAlreadyExists, key)
+		}
+		// Fallback for filesystems that do not support hard links (e.g., some network/DrvFs mounts)
+		if _, statErr := os.Stat(target); statErr == nil {
+			return fmt.Errorf("%w: %s", ErrKeyAlreadyExists, key)
+		}
+		if renErr := os.Rename(tmpPath, target); renErr != nil {
+			return fmt.Errorf("commit upload %s: %w", key, renErr)
+		}
 	}
 	return nil
 }
@@ -92,6 +110,21 @@ func (s *LocalStorage) Open(ctx context.Context, key string) (io.ReadCloser, err
 		return nil, fmt.Errorf("open storage key %s: %w", key, err)
 	}
 	return f, nil
+}
+
+// Delete removes the file at key inside baseDir if it exists, preventing path traversal.
+func (s *LocalStorage) Delete(ctx context.Context, key string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("storage delete context: %w", err)
+	}
+	target, err := s.resolveSafePath(key)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("delete storage key %s: %w", key, err)
+	}
+	return nil
 }
 
 // CheckHealth verifies that the shared storage directory exists and is writable.

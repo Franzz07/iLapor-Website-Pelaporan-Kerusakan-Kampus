@@ -15,15 +15,16 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"ilapor/backend/internal/attachment"
 	"ilapor/backend/internal/auth"
 	"ilapor/backend/internal/config"
 	"ilapor/backend/internal/platform/clock"
 	"ilapor/backend/internal/platform/database"
 	"ilapor/backend/internal/platform/httpx"
 	"ilapor/backend/internal/platform/logging"
+	"ilapor/backend/internal/report"
 	"ilapor/backend/internal/storage"
+	"ilapor/backend/internal/technician"
 )
 
 // ReadinessPinger abstracts database ping for handler testing.
@@ -188,14 +189,44 @@ func NewHandler(logger *slog.Logger, cfg config.Config, db ReadinessPinger, stor
 		mux.HandleFunc("GET "+path, readinessHandler)
 	}
 
-	// Wire Auth module (/api/v1/auth/*) when backed by a live database pool
-	if pooler, ok := db.(interface{ Pool() *pgxpool.Pool }); ok && pooler.Pool() != nil {
-		authRepo := auth.NewRepository(pooler.Pool())
+	// Wire Auth, Technician, and Attachment modules when backed by a live database pool
+	if dbConn, ok := db.(*database.DB); ok && dbConn != nil && dbConn.Pool() != nil {
+		pool := dbConn.Pool()
+
+		authRepo := auth.NewRepository(pool)
 		authSvc := auth.NewService(authRepo, clk, cfg.SessionTTL)
 		loginLimiter := auth.NewLoginRateLimiter(clk, 5, 15*time.Minute)
 		loginLimiter.SetTrustedProxies(auth.MustTrustedProxyChecker(cfg.TrustedProxyCIDRs))
 		authHandler := auth.NewHandler(authSvc, logger, cfg.CookieSecure, loginLimiter)
 		authHandler.RegisterRoutes(mux)
+
+		techRepo := technician.NewRepository(pool)
+		techSvc := technician.NewService(techRepo)
+		techHandler := technician.NewHandler(techSvc, authSvc, logger)
+		techHandler.RegisterRoutes(mux)
+
+		attRepo := attachment.NewRepository(dbConn)
+		attSvc := attachment.NewService(attRepo, store, cfg.UploadMaxBytes, cfg.UploadMaxFiles)
+		attHandler := attachment.NewHandler(attSvc, authSvc, logger)
+		attHandler.RegisterRoutes(mux)
+
+		slaPolicy := report.SLAPolicy{
+			ManualReview: cfg.SLAManualReview,
+			P5Response:   cfg.SLAP5Response,
+			P5Resolution: cfg.SLAP5Resolution,
+			P4Response:   cfg.SLAP4Response,
+			P4Resolution: cfg.SLAP4Resolution,
+			P3Response:   cfg.SLAP3Response,
+			P3Resolution: cfg.SLAP3Resolution,
+			P2Response:   cfg.SLAP2Response,
+			P2Resolution: cfg.SLAP2Resolution,
+			P1Response:   cfg.SLAP1Response,
+			P1Resolution: cfg.SLAP1Resolution,
+		}
+		repRepo := report.NewRepository(dbConn)
+		repSvc := report.NewService(repRepo, store, clk, slaPolicy, cfg.UploadMaxBytes, cfg.UploadMaxFiles)
+		repHandler := report.NewHandler(repSvc, authSvc, logger)
+		repHandler.RegisterRoutes(mux)
 	}
 
 	allowedOrigins := cfg.PublicOrigins

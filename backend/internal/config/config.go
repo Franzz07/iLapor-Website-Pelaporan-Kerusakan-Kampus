@@ -46,6 +46,19 @@ type Config struct {
 	// External integration flags (foundation only; no real calls in Phase 1)
 	AIProvider      string
 	TelegramEnabled bool
+
+	// SLA 24/7 calendar policy durations (configurable via env for demo)
+	SLAManualReview time.Duration
+	SLAP5Response   time.Duration
+	SLAP5Resolution time.Duration
+	SLAP4Response   time.Duration
+	SLAP4Resolution time.Duration
+	SLAP3Response   time.Duration
+	SLAP3Resolution time.Duration
+	SLAP2Response   time.Duration
+	SLAP2Resolution time.Duration
+	SLAP1Response   time.Duration
+	SLAP1Resolution time.Duration
 }
 
 // Load reads environment variables, applies defaults suitable for local/container execution,
@@ -131,6 +144,17 @@ func LoadFromLookup(lookup LookupFunc) (Config, error) {
 		JobReaperInterval:       getDur("JOB_REAPER_INTERVAL", 30*time.Second),
 		AIProvider:              getStr("AI_PROVIDER", "mock"),
 		TelegramEnabled:         strings.EqualFold(getStr("TELEGRAM_ENABLED", "false"), "true"),
+		SLAManualReview:         getDur("SLA_MANUAL_REVIEW", 15*time.Minute),
+		SLAP5Response:           getDur("SLA_P5_RESPONSE", 15*time.Minute),
+		SLAP5Resolution:         getDur("SLA_P5_RESOLUTION", 24*time.Hour),
+		SLAP4Response:           getDur("SLA_P4_RESPONSE", 1*time.Hour),
+		SLAP4Resolution:         getDur("SLA_P4_RESOLUTION", 48*time.Hour),
+		SLAP3Response:           getDur("SLA_P3_RESPONSE", 4*time.Hour),
+		SLAP3Resolution:         getDur("SLA_P3_RESOLUTION", 72*time.Hour),
+		SLAP2Response:           getDur("SLA_P2_RESPONSE", 12*time.Hour),
+		SLAP2Resolution:         getDur("SLA_P2_RESOLUTION", 120*time.Hour),
+		SLAP1Response:           getDur("SLA_P1_RESPONSE", 12*time.Hour),
+		SLAP1Resolution:         getDur("SLA_P1_RESOLUTION", 120*time.Hour),
 	}
 
 	if cfg.DatabaseURL == "" {
