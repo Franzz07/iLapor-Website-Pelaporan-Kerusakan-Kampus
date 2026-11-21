@@ -1,0 +1,126 @@
+services:
+  postgres:
+    image: postgres:16.4-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ilapor}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ilapor_dev_local_only_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-ilapor}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-ilapor} -d $${POSTGRES_DB:-ilapor}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - db_internal
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["/app/api"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      HTTP_ADDR: ${HTTP_ADDR:-:8080}
+      HTTP_READ_TIMEOUT: ${HTTP_READ_TIMEOUT:-45s}
+      HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-45s}
+      HTTP_IDLE_TIMEOUT: ${HTTP_IDLE_TIMEOUT:-120s}
+      DATABASE_URL: ${DATABASE_URL:-postgres://ilapor:ilapor_dev_local_only_change_me@postgres:5432/ilapor?sslmode=disable}
+      UPLOAD_DIR: ${UPLOAD_DIR:-/data/uploads}
+      UPLOAD_MAX_BYTES: ${UPLOAD_MAX_BYTES:-5242880}
+      UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-3}
+      APP_PUBLIC_ORIGINS: ${APP_PUBLIC_ORIGINS:-http://localhost:3000}
+    volumes:
+      - uploads_data:/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/api", "-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - db_internal
+      - app_network
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["/app/worker"]
+    env_file:
+      - .env
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      WORKER_HEALTH_ADDR: ${WORKER_HEALTH_ADDR:-127.0.0.1:8081}
+      WORKER_ROLES: ${WORKER_ROLES:-ai,outbox,sla,reaper,telegram}
+      WORKER_AI_CONCURRENCY: ${WORKER_AI_CONCURRENCY:-2}
+      WORKER_HEARTBEAT_INTERVAL: ${WORKER_HEARTBEAT_INTERVAL:-10s}
+      DATABASE_URL: ${DATABASE_URL:-postgres://ilapor:ilapor_dev_local_only_change_me@postgres:5432/ilapor?sslmode=disable}
+      UPLOAD_DIR: ${UPLOAD_DIR:-/data/uploads}
+      AI_PROVIDER: ${AI_PROVIDER:-mock}
+      TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}
+    volumes:
+      - uploads_data:/data/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/app/worker", "-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+    networks:
+      - db_internal
+      - app_network
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        INTERNAL_API_URL: ${INTERNAL_API_URL:-http://api:8080}
+        API_PROXY_TIMEOUT_MS: ${API_PROXY_TIMEOUT_MS:-60000}
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://api:8080}
+      API_PROXY_TIMEOUT_MS: ${API_PROXY_TIMEOUT_MS:-60000}
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:3000/api/v1/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - app_network
+
+volumes:
+  postgres_data:
+  uploads_data:
+
+networks:
+  # Isolated database network: no outbound internet routing, only postgres + api + worker
+  db_internal:
+    driver: bridge
+    internal: true
+  # Application & egress network: allows frontend -> api proxy and api/worker outbound to Gemini/Telegram
+  app_network:
+    driver: bridge

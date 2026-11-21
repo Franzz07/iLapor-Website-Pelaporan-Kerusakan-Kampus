@@ -1,0 +1,15 @@
+node_modules
+.next
+out
+build
+.git
+.gitignore
+.env
+.env.*
+*.md
+Dockerfile*
+docker-compose*
+.vscode
+.idea
+*.swp
+npm-debug.log*
