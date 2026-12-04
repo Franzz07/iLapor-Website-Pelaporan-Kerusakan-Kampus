@@ -2,7 +2,7 @@
 
 Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.js + TypeScript, Go API & Background Worker, PostgreSQL, Gemini AI, dan Telegram Bot).
 
-> **Status Saat Ini:** Phase 2.5 — Job Queue, Mock AI Analyzer & Worker AI Runner (Migration Layer, Auth & Idempotent Seeder, Attachment Module, Technician Module, Report Module, PostgreSQL Job Queue `SKIP LOCKED` + Reaper, serta Worker AI Runner dengan `MockAnalyzer`).
+> **Status Saat Ini:** Phase 4 — Gemini Vision AI Analyzer Integration (Phase 0–4 selesai: PostgreSQL Migration `000001`–`000003`, Auth & RBAC, Bukti Foto & Video Tervalidasi, Frontend Web Pelapor & Admin, PostgreSQL Job Queue `SKIP LOCKED` + Reaper, serta integrasi **Google Gemini Vision AI Analyzer** pada Background Worker dengan fallback aman ke `NEEDS_REVIEW`).
 
 ---
 
@@ -31,7 +31,7 @@ Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.
 │   │   ├── auth/                   # (Phase 2) Autentikasi, session, RBAC
 │   │   ├── report/                 # (Phase 2) Domain laporan & state machine
 │   │   ├── attachment/             # (Phase 2) Validasi file & metadata foto Before/After
-│   │   ├── analysis/               # (Phase 2/4) Mock AI & Gemini Analyzer
+│   │   ├── analysis/               # (Phase 2/4) Interface Analyzer, Runner, MockAnalyzer & subpaket gemini/
 │   │   ├── technician/             # (Phase 2/5) Teknisi, spesialisasi, grup Telegram
 │   │   ├── dispatch/               # (Phase 5) Routing laporan ke grup teknisi
 │   │   ├── telegram/               # (Phase 5) Long polling bot (advisory lock)
@@ -67,8 +67,9 @@ Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.
    ```
 2. **Keamanan Rahasia:**
    - File `.env` sudah masuk ke dalam `.gitignore` dan `.dockerignore` sehingga tidak akan pernah ter-commit ke Git atau masuk ke layer Docker image.
-   - Pada Phase 1, `GEMINI_API_KEY` dan `TELEGRAM_BOT_TOKEN` dibiarkan kosong.
-   - Logger backend (`internal/platform/logging`) secara otomatis menyensor atribut sensitif (`password`, `secret`, `token`, `api_key`, `database_url`, `cookie`) menjadi `[REDACTED]`.
+   - Simpan `GEMINI_API_KEY` hanya di file `.env` lokal ketika menggunakan `AI_PROVIDER=gemini` (dapatkan API key resmi melalui Google AI Studio). Pada `docker-compose.yml`, `GEMINI_API_KEY` hanya diteruskan ke container `worker` (*least-privilege*); container `api` dan `frontend` tidak pernah memegang API key tersebut.
+   - `TELEGRAM_BOT_TOKEN` tetap dibiarkan kosong hingga Phase 5.
+   - Logger backend (`internal/platform/logging`) dan `jobs.SanitizeErrorMessage` secara otomatis menyensor atribut sensitif (`password`, `secret`, `token`, `api_key`, `x-goog-api-key`, `AIza...`, `database_url`, `cookie`) agar rahasia tidak pernah bocor ke log maupun kolom error database.
 
 ---
 
@@ -145,7 +146,7 @@ docker compose down -v
 
 ## 7. Cara Menjalankan Database Migration & Seeder (Phase 2)
 
-File migrasi versioned terletak di `backend/migrations/` (`000001_init.{up,down}.sql` dan `000002_technician_is_active.{up,down}.sql`) dan dieksekusi secara transaksional dengan **PostgreSQL advisory lock** melalui binary `/app/migrate` (tidak pernah menjalankan `down` secara otomatis saat startup):
+File migrasi versioned terletak di `backend/migrations/` (`000001_init`, `000002_technician_is_active`, dan `000003_attachment_video_mime`) dan dieksekusi secara transaksional dengan **PostgreSQL advisory lock** melalui binary `/app/migrate` (tidak pernah menjalankan `down` secara otomatis saat startup):
 
 ```bash
 # 1. Menjalankan seluruh migration yang belum diterapkan (transaksional)
@@ -167,10 +168,10 @@ docker compose exec api /app/seed
 
 - **Batas Konfigurasi & Penyimpanan:**
   - `UPLOAD_DIR` (default `/data/uploads`): shared Docker volume (`uploads_data`) yang di-mount ke container `api` dan `worker` dengan UID/GID non-root identik (`10001:10001`).
-  - `UPLOAD_MAX_BYTES` (default `5242880` / 5 MB per file): ditegakkan secara *streaming* (`http.MaxBytesReader` + `countingHashReader`), tidak mengandalkan header `Content-Length`.
-  - `UPLOAD_MAX_FILES` (default `3` per laporan per jenis `BEFORE` / `AFTER`): ditegakkan di dalam transaksi PostgreSQL dengan mengunci baris laporan (`SELECT id FROM reports WHERE id = $1 FOR UPDATE`).
+  - `UPLOAD_MAX_BYTES` (default `5242880` / 5 MB per foto) dan `UPLOAD_MAX_VIDEO_BYTES` (default `26214400` / 25 MB per video): ditegakkan secara *streaming* (`http.MaxBytesReader` + `countingHashReader`), tidak mengandalkan header `Content-Length`.
+  - `UPLOAD_MAX_FILES` (default `5` file gabungan per laporan per jenis `BEFORE` / `AFTER`): ditegakkan di dalam transaksi PostgreSQL dengan mengunci baris laporan (`SELECT id FROM reports WHERE id = $1 FOR UPDATE`).
 - **Format & Keamanan File:**
-  - Hanya menerima format gambar **`image/jpeg`** (`.jpg`), **`image/png`** (`.png`), dan **`image/webp`** (`.webp`) yang diverifikasi dari **magic bytes** (512 byte pertama), bukan dari ekstensi nama file atau header `Content-Type` klien.
+  - Menerima foto **`image/jpeg`** (`.jpg`), **`image/png`** (`.png`), **`image/webp`** (`.webp`) dan video **`video/mp4`** (`.mp4`), **`video/webm`** (`.webm`) yang diverifikasi ketat dari **magic bytes**, bukan dari ekstensi nama file atau header `Content-Type` klien. Video hanya disimpan sebagai bukti operasional teknisi/admin dan **tidak** dikirim ke Gemini AI pada Phase 4.
   - Nama file penyimpanan di disk dibangkitkan secara acak menggunakan **UUIDv4** (`before/<uuid>.<ext>` atau `after/<uuid>.<ext>`) dan menolak *overwrite* (`os.Link` atomic + `os.ErrExist`). Nama file asli klien disanitasi (`SanitizeOriginalFilename`) dari karakter path traversal (`..`, `/`, `\`) dan hanya disimpan sebagai metadata tampilan.
   - **Kompensasi Kegagalan Transaksi:** Apabila penulisan file ke `/data/uploads` berhasil tetapi transaksi penyimpanan metadata di PostgreSQL gagal, service otomatis menjalankan kompensasi `storage.Delete()` agar tidak ada file yatim (*orphan file*) yang tertinggal di volume.
   - **Integritas Download:** Endpoint download memverifikasi bahwa ukuran byte, magic bytes MIME type, dan digest `SHA-256` file di disk cocok dengan metadata di PostgreSQL, serta mengirim header `X-Content-Type-Options: nosniff` dan `Content-Disposition: inline; filename="attachment-<id>.<ext>"`.
@@ -244,20 +245,48 @@ docker compose exec api /app/seed
 
 ---
 
-## 11. Job Queue, Mock AI Analyzer, & Worker AI Runner (`internal/jobs` & `internal/analysis`)
+## 11. Job Queue, Gemini Vision AI Analyzer, & Worker AI Runner (`internal/jobs` & `internal/analysis`)
 
 - **Antrian Job PostgreSQL (`internal/jobs` — `[D-06]`):**
   - **Atomic Claim (`ClaimNext`):** Menggunakan `FOR UPDATE SKIP LOCKED` untuk mengklaim 1 job `QUEUED` yang `run_at <= now()`, memperbarui `status = 'PROCESSING'`, `locked_by = <worker_id>`, `locked_at = now()`, `lease_expires_at = now() + AI_JOB_LEASE`, dan `attempts = attempts + 1` secara atomik. Mencegah dua instance worker memproses job yang sama.
   - **Deduplication (`Enqueue`):** Menggunakan `ON CONFLICT (dedupe_key) DO NOTHING` (contoh: `ai:<report_id>:1`) sehingga job analisis untuk laporan yang sama tidak pernah terduplikasi.
-  - **Fencing & Retry Exponential Backoff (`Complete` & `FailOrRetry`):** Setiap penyelesaian (`status = 'DONE'`) atau kegagalan memeriksa `WHERE id = $1 AND status = 'PROCESSING' AND locked_by = $2`. Jika gagal sementara dan `attempts < max_attempts`, job dikembalikan ke `status = 'QUEUED'` dengan backoff eksponensial `min(AI_RETRY_BASE * 2^(attempts-1), AI_RETRY_MAX)`. Jika `attempts >= max_attempts`, job ditandai `status = 'FAILED'`. Pesan error disanitasi (`SanitizeErrorMessage`) agar tidak pernah membocorkan URL database atau rahasia.
+  - **Fencing & Retry Exponential Backoff (`Complete` & `FailOrRetry`):** Setiap penyelesaian (`status = 'DONE'`) atau kegagalan memeriksa `WHERE id = $1 AND status = 'PROCESSING' AND locked_by = $2`. Jika gagal sementara (`!permanent`) dan `attempts < max_attempts`, job dikembalikan ke `status = 'QUEUED'` dengan backoff eksponensial `min(AI_RETRY_BASE * 2^(attempts-1), AI_RETRY_MAX)` (atau `Retry-After` upstream apabila lebih lama). Jika `permanent = true` atau `attempts >= max_attempts`, job ditandai `status = 'FAILED'` (`locked_by = NULL`, `lease_expires_at = NULL`) sehingga tidak pernah diproses ulang tanpa akhir.
   - **Stuck Job Reaper (`ReapStuck`):** Memulihkan job yang terjebak di `status = 'PROCESSING'` ketika `lease_expires_at < now()` (misalnya akibat container worker crash/OOM) menggunakan `FOR UPDATE SKIP LOCKED`.
-- **Mock AI Analyzer (`internal/analysis/analyzer.go`):**
-  - Mendefinisikan interface `Analyzer` (`Analyze(ctx, Input) (Result, error)`) sehingga implementasi `MockAnalyzer` (Phase 2–3) dapat diganti dengan Gemini Analyzer pada Phase 4 tanpa mengubah worker runner.
-  - `MockAnalyzer` melakukan simulasi klasifikasi deterministik tanpa memanggil Gemini API eksternal dan tidak menerima data pribadi (PII) pelapor.
-  - `ValidateResult` memvalidasi secara ketat `location_category` (`CLASSROOM` / `PUBLIC_INFRASTRUCTURE`), `priority_score` (`1..5`), `damage_summary`, dan `priority_reason` sebelum hasil diterapkan.
-- **Integrasi Worker AI Runner (`internal/analysis/runner.go` & `cmd/worker/main.go`):**
-  - Worker berjalan sebagai proses/container terpisah (`tubes-worker-1`) yang menjalankan loop `RunAIRunnerLoop` (dengan konkurensi `WORKER_AI_CONCURRENCY` dan *panic recovery*) serta `RunReaperLoop`.
-  - Membaca foto `BEFORE` dari shared volume `/data/uploads` (`uploads_data`), mencatat setiap percobaan di tabel `ai_analyses` (`PROCESSING` → `COMPLETED` / `FAILED`), dan mendelegasikan perubahan status laporan sepenuhnya ke **`report.Service.ApplyAIClassification`** (yang melindungi keputusan manual admin dari *stale AI result*) atau **`report.Service.MarkNeedsReview`** (tanpa prioritas default 3 saat retry habis).
+- **Arsitektur Alur Analisis AI Asinkron (Phase 4):**
+  1. Pelapor mengirim `POST /api/v1/reports` → API menyimpan laporan (`SUBMITTED`, `ai_status = 'PENDING'`) + lampiran + job `AI_ANALYSIS` (`QUEUED`) dalam 1 transaksi DB dan **langsung membalas `201 Created`** tanpa memanggil Gemini di jalur HTTP request.
+  2. Container `worker` mengklaim job, memuat `description`, `location_note`, dan foto `BEFORE` bertipe `image/*` dari `/data/uploads` (tanpa data PII pelapor dan tanpa mengirim lampiran video).
+  3. Berdasarkan `AI_PROVIDER`:
+     - `mock`: menjalankan `analysis.MockAnalyzer` (deterministik lokal untuk pengembangan offline & unit test).
+     - `gemini`: menjalankan `gemini.Analyzer` (`internal/analysis/gemini`) menggunakan SDK resmi `google.golang.org/genai` dengan model `GEMINI_MODEL` (default `gemini-3.8-flash`), `ResponseMIMEType: "application/json"`, `ResponseSchema` ketat, dan `SystemInstruction` berbahasa Indonesia.
+  4. Output AI divalidasi oleh `analysis.ValidateResult`: `location_category` wajib `CLASSROOM` atau `PUBLIC_INFRASTRUCTURE`, `priority_score` wajib bilangan bulat `1..5`, serta `damage_summary` dan `priority_reason` wajib `5..1000` karakter.
+  5. Jika valid, worker mencatat hasil di `ai_analyses` (`COMPLETED`) dan memanggil `report.Service.ApplyAIClassification` (`SUBMITTED → DISPATCHED`, dengan perlindungan anti-timpa klasifikasi manual Admin).
+- **Kebijakan Error, Retry, & Fallback `NEEDS_REVIEW`:**
+  - **Permanent Failure (0 Retry, langsung `FAILED` & laporan → `NEEDS_REVIEW`):**
+    - `GEMINI_API_KEY` kosong (`CONFIG_ERROR`) — worker tetap hidup dan tidak crash saat startup maupun eksekusi job.
+    - HTTP `401 Unauthorized` (`AUTH_ERROR`).
+    - HTTP `403 Forbidden` (`AUTH_ERROR`, penyebab dicatat secara tersanitasi).
+  - **Retryable Error (Exponential Backoff hingga `AI_MAX_ATTEMPTS`, lalu laporan → `NEEDS_REVIEW`):**
+    - Timeout (`TIMEOUT`).
+    - HTTP `429 Too Many Requests` (`RATE_LIMIT`), menghormati header `Retry-After` (detik maupun HTTP-date) pada `jobs.run_at`.
+    - HTTP `5xx` atau kegagalan jaringan sementara (`NETWORK`).
+    - Output Gemini tidak valid / gagal lolos `ValidateResult` (`INVALID_OUTPUT`).
+    - Kegagalan membaca file foto dari shared volume (`PHOTO_READ`).
+  - Laporan yang masuk `NEEDS_REVIEW` selalu memiliki `location_category = NULL` dan `priority_score = NULL` (tidak pernah diberi prioritas default `3`).
+- **Cara Mengaktifkan Gemini di Docker Compose & Menjalankan Pengujian:**
+  ```bash
+  # 1. Isi di file .env lokal (jangan pernah commit key asli):
+  #    AI_PROVIDER=gemini
+  #    GEMINI_API_KEY=<isi_key_google_ai_studio_anda>
+  #    GEMINI_MODEL=gemini-3.8-flash
+  docker compose up -d --build worker
+
+  # 2. Menjalankan seluruh unit test & race detector secara offline (tanpa kuota Gemini):
+  go -C backend test -race ./...
+
+  # 3. (Opsional) Menjalankan 1 integration test nyata ke Gemini API secara terkontrol:
+  RUN_GEMINI_LIVE_TEST=1 GEMINI_API_KEY="<key_lokal>" GEMINI_MODEL="gemini-3.8-flash" \
+    go -C backend test -v ./internal/analysis/gemini -run TestGeminiAnalyzerLiveIntegration
+  ```
 
 
 

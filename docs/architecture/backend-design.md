@@ -258,7 +258,7 @@ type Storage interface {
 // pada service api dan worker agar worker dapat membaca foto Before & api dapat menyajikan foto After [D-07].
 ```
 
-Nama model Gemini, endpoint, dan format request tidak ditentukan sekarang; diambil dari dokumentasi resmi saat Phase 4 dan dikonfigurasi lewat `GEMINI_MODEL`.
+Implementasi Phase 4 (`internal/analysis/gemini`) menggunakan SDK resmi `google.golang.org/genai` pada mode `BackendGeminiAPI` dengan structured output JSON (`ResponseMIMEType: "application/json"` + `ResponseSchema`), retry internal SDK dinonaktifkan (`Attempts: 1`) agar antrian job PostgreSQL mengendalikan backoff & `Retry-After` sepenuhnya, serta model default `gemini-3.8-flash` yang dapat diubah melalui `GEMINI_MODEL`. Error konfigurasi/autentikasi (`GEMINI_API_KEY` kosong, HTTP `401`, HTTP `403`) ditandai sebagai *permanent failure* (`NEEDS_REVIEW` tanpa retry), sedangkan timeout, HTTP `429` (menghormati `Retry-After`), HTTP `5xx`, kegagalan baca foto, dan output AI tidak valid mengikuti mekanisme retry antrian.
 
 ## 10. Konfigurasi (env) — nama usulan, tanpa nilai rahasia
 
@@ -271,7 +271,7 @@ Nama model Gemini, endpoint, dan format request tidak ditentukan sekarang; diamb
 | `INTERNAL_API_URL`, `API_PROXY_TIMEOUT_MS` | konfigurasi proxy Next.js (default `http://api:8080`, `60000`; margin 15 dtk di atas timeout backend 45 dtk) |
 | `WORKER_ROLES`, `WORKER_AI_CONCURRENCY` | peran worker aktif & jumlah goroutine AI |
 | `AI_PROVIDER`, `AI_TIMEOUT`, `AI_MAX_ATTEMPTS`, `AI_RETRY_BASE`, `AI_RETRY_MAX`, `AI_JOB_LEASE` | provider (`mock`/`gemini`), retry & pemulihan job |
-| `GEMINI_API_KEY`, `GEMINI_MODEL` | Phase 4 |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | API key Gemini khusus proses `worker` (rahasia, tidak boleh di-log/commit) & nama model multimodal (default `gemini-3.8-flash`) |
 | `TELEGRAM_ENABLED`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_POLL_TIMEOUT` | Phase 5 |
 | `SLA_P5_RESPONSE`, `SLA_P5_RESOLUTION`, … `SLA_P1_*` | durasi kalender 24/7 (`15m`, `24h`, `48h`, `72h`, `120h`; dapat dipersingkat untuk demo) |
 | `SLA_MANUAL_REVIEW` | konfigurasi awal peninjauan manual `NEEDS_REVIEW` (default `15m`, dapat diubah untuk demo; bukan klaim SLA resmi kampus) |

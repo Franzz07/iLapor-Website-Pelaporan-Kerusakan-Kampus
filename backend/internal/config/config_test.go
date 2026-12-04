@@ -31,6 +31,12 @@ func TestLoadFromLookup(t *testing.T) {
 				if cfg.UploadDir != "/data/uploads" {
 					t.Errorf("UploadDir = %q, want /data/uploads", cfg.UploadDir)
 				}
+				if cfg.AIProvider != "mock" {
+					t.Errorf("AIProvider = %q, want mock", cfg.AIProvider)
+				}
+				if cfg.GeminiModel != "gemini-3.8-flash" {
+					t.Errorf("GeminiModel = %q, want gemini-3.8-flash", cfg.GeminiModel)
+				}
 			},
 		},
 		{
@@ -84,6 +90,59 @@ func TestLoadFromLookup(t *testing.T) {
 				"TRUSTED_PROXY_CIDRS": "127.0.0.1/32,not-a-cidr",
 			},
 			wantErr: "invalid TRUSTED_PROXY_CIDRS",
+		},
+		{
+			name: "gemini provider without api key loads safely without crashing worker",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://user:pass@postgres:5432/ilapor",
+				"AI_PROVIDER":  "GEMINI",
+				"GEMINI_MODEL": "gemini-2.5-flash",
+			},
+			check: func(t *testing.T, cfg Config) {
+				if cfg.AIProvider != "gemini" {
+					t.Errorf("AIProvider = %q, want gemini", cfg.AIProvider)
+				}
+				if cfg.GeminiModel != "gemini-2.5-flash" {
+					t.Errorf("GeminiModel = %q, want gemini-2.5-flash", cfg.GeminiModel)
+				}
+				if cfg.GeminiAPIKey != "" {
+					t.Errorf("expected empty GeminiAPIKey, got non-empty")
+				}
+				summary := cfg.SafeSummary()
+				if summary["gemini_api_key_set"] != false {
+					t.Errorf("expected gemini_api_key_set=false, got %v", summary["gemini_api_key_set"])
+				}
+				if _, leaked := summary["gemini_api_key"]; leaked {
+					t.Error("SafeSummary must never expose raw gemini_api_key")
+				}
+			},
+		},
+		{
+			name: "gemini api key never leaked in SafeSummary",
+			env: map[string]string{
+				"DATABASE_URL":   "postgres://user:pass@postgres:5432/ilapor",
+				"AI_PROVIDER":    "gemini",
+				"GEMINI_API_KEY": "AIzaSyDummySecretValueForUnitTestOnly",
+			},
+			check: func(t *testing.T, cfg Config) {
+				summary := cfg.SafeSummary()
+				if summary["gemini_api_key_set"] != true {
+					t.Errorf("expected gemini_api_key_set=true, got %v", summary["gemini_api_key_set"])
+				}
+				for k, v := range summary {
+					if s, ok := v.(string); ok && strings.Contains(s, "AIzaSyDummySecretValueForUnitTestOnly") {
+						t.Fatalf("SafeSummary leaked GEMINI_API_KEY in key %q", k)
+					}
+				}
+			},
+		},
+		{
+			name: "unsupported AI_PROVIDER fails fast",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://user:pass@postgres:5432/ilapor",
+				"AI_PROVIDER":  "openai",
+			},
+			wantErr: "unsupported AI_PROVIDER",
 		},
 	}
 

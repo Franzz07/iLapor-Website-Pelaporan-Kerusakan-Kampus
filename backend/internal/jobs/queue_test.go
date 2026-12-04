@@ -61,6 +61,9 @@ func TestComputeBackoffAndSanitizeError(t *testing.T) {
 	if got := SanitizeErrorMessage("failed connecting to postgres://ilapor:secret@db:5432/ilapor"); strings.Contains(got, "postgres://") {
 		t.Fatalf("SanitizeErrorMessage leaked connection string: %q", got)
 	}
+	if got := SanitizeErrorMessage("request failed with key=AIzaSyTestSecretKey123"); strings.Contains(got, "AIzaSy") {
+		t.Fatalf("SanitizeErrorMessage leaked Gemini API key: %q", got)
+	}
 }
 
 func TestJobQueuePostgresIntegrationAndConcurrency(t *testing.T) {

@@ -147,8 +147,9 @@ func SanitizeErrorMessage(msg string) string {
 	if cleaned == "" {
 		return "unknown job error"
 	}
-	for _, secretMarker := range []string{"postgres://", "postgresql://", "secret", "password", "token", "api_key"} {
-		if strings.Contains(strings.ToLower(cleaned), secretMarker) {
+	lower := strings.ToLower(cleaned)
+	for _, secretMarker := range []string{"postgres://", "postgresql://", "secret", "password", "token", "api_key", "x-goog-api-key", "aiza", "key="} {
+		if strings.Contains(lower, secretMarker) {
 			cleaned = "redacted internal error"
 			break
 		}

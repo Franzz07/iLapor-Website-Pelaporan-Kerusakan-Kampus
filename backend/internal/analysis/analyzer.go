@@ -6,16 +6,26 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"ilapor/backend/internal/report"
 )
 
 const (
-	// ProviderMock identifies the deterministic local MockAnalyzer used in Phase 2–3.
+	// ProviderMock identifies the deterministic local MockAnalyzer used in Phase 2–3 and tests.
 	ProviderMock = "mock"
 
-	// DefaultPromptVersion is recorded in ai_analyses.prompt_version.
+	// ProviderGemini identifies the Google Gemini Vision AI Analyzer introduced in Phase 4.
+	ProviderGemini = "gemini"
+
+	// DefaultPromptVersion is recorded in ai_analyses.prompt_version for MockAnalyzer.
 	DefaultPromptVersion = "v1.0-phase2-mock"
+
+	// DefaultGeminiPromptVersion is recorded in ai_analyses.prompt_version for GeminiAnalyzer.
+	DefaultGeminiPromptVersion = "v1.0-phase4-gemini"
+
+	// DefaultGeminiModel is the default multimodal Gemini model when GEMINI_MODEL is unset.
+	DefaultGeminiModel = "gemini-3.8-flash"
 )
 
 // Error codes persisted in ai_analyses.error_code (schema-design.md §3).
@@ -25,12 +35,50 @@ const (
 	ErrCodeInvalidOutput = "INVALID_OUTPUT"
 	ErrCodeNetwork       = "NETWORK"
 	ErrCodeWorkerTimeout = "WORKER_TIMEOUT"
+	ErrCodeConfig        = "CONFIG_ERROR"
+	ErrCodeAuth          = "AUTH_ERROR"
+	ErrCodePhotoRead     = "PHOTO_READ"
 )
 
 var (
 	// ErrInvalidAIOutput indicates the analyzer returned output that violates the domain schema.
 	ErrInvalidAIOutput = errors.New("invalid AI analyzer output")
+
+	// ErrMissingAPIKey indicates the AI provider API key is empty/unconfigured (permanent failure).
+	ErrMissingAPIKey = errors.New("missing AI provider API key")
+
+	// ErrProviderAuth indicates HTTP 401/403 authentication or permission rejection (permanent failure).
+	ErrProviderAuth = errors.New("AI provider authentication or permission denied")
+
+	// ErrRateLimited indicates HTTP 429 rate limiting from the AI provider (retryable).
+	ErrRateLimited = errors.New("AI provider rate limit exceeded")
+
+	// ErrProviderUnavailable indicates HTTP 5xx or transient network failure from the AI provider (retryable).
+	ErrProviderUnavailable = errors.New("AI provider temporarily unavailable")
+
+	// ErrPhotoRead indicates reading or validating a BEFORE photo from shared storage failed (retryable).
+	ErrPhotoRead = errors.New("failed to read before photo for AI analysis")
 )
+
+// RetryAfterError wraps a retryable provider error (such as HTTP 429) with an upstream Retry-After delay.
+type RetryAfterError struct {
+	RetryAfter time.Duration
+	Err        error
+}
+
+func (e *RetryAfterError) Error() string {
+	if e == nil || e.Err == nil {
+		return "retry after requested"
+	}
+	return fmt.Sprintf("%s (retry_after=%s)", e.Err.Error(), e.RetryAfter)
+}
+
+func (e *RetryAfterError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
 
 // PhotoInput holds metadata and optional binary bytes of a BEFORE photo passed to an Analyzer.
 // Reporter personal information (name, email, user_id) is never included in Input (system-design.md §8).

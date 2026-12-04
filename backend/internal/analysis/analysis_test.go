@@ -817,6 +817,143 @@ func TestWorkerAIRunnerPostgresIntegration(t *testing.T) {
 			t.Fatalf("NEEDS_REVIEW must have NULL category and priority, got %+v", finalRep.Classification)
 		}
 	})
+
+	// 4. Permanent failure (ErrMissingAPIKey / HTTP 401-403 ErrProviderAuth) immediately marks job FAILED
+	// without retries, transitions report to NEEDS_REVIEW, and keeps worker healthy for the next job.
+	t.Run("4_permanent_auth_or_missing_key_immediately_fails_to_needs_review_and_worker_continues", func(t *testing.T) {
+		locNote := "Gedung TULT Ruang 0501"
+		validJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0xFF, 0xD9}
+		repPerm, err := repSvc.Create(ctx, reporter, report.CreateReportInput{
+			Description:  "Lampu proyektor ruang kelas mati sejak pagi hari.",
+			LocationNote: &locNote,
+			Photos: []report.IncomingAttachment{
+				{OriginalFilename: "perm.jpg", Reader: bytes.NewReader(validJPEG)},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Create repPerm: %v", err)
+		}
+		repNext, err := repSvc.Create(ctx, reporter, report.CreateReportInput{
+			Description:  "Proyektor ruang kuliah 0502 mati total saat kuliah berlangsung.",
+			LocationNote: &locNote,
+			Photos: []report.IncomingAttachment{
+				{OriginalFilename: "next.jpg", Reader: bytes.NewReader(validJPEG)},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Create repNext: %v", err)
+		}
+
+		permThenMock := funcAnalyzer{
+			fn: func(ctx context.Context, in Input) (Result, error) {
+				if in.ReportID == repPerm.ID {
+					return Result{}, fmt.Errorf("%w: HTTP 401 unauthorized", ErrProviderAuth)
+				}
+				return NewMockAnalyzer().Analyze(ctx, in)
+			},
+		}
+
+		runner := NewRunner(jobRepo, analysisRepo, repSvc, permThenMock, localStore, clk, logger, RunnerConfig{
+			WorkerID:      "pg-worker-perm",
+			Provider:      ProviderGemini,
+			Model:         DefaultGeminiModel,
+			PromptVersion: DefaultGeminiPromptVersion,
+			RetryBase:     10 * time.Second,
+			RetryMax:      60 * time.Second,
+		})
+
+		// First job: permanent failure on attempt 1 (despite max_attempts = 3)
+		if processed, err := runner.ProcessNext(ctx); err != nil || !processed {
+			t.Fatalf("ProcessNext repPerm: processed=%v err=%v", processed, err)
+		}
+
+		var jobStatus string
+		var jobAttempts int
+		var lockedBy *string
+		if err := scopedDB.Pool().QueryRow(ctx, `
+			SELECT status, attempts, locked_by FROM jobs WHERE dedupe_key = $1
+		`, "ai:"+repPerm.ID+":1").Scan(&jobStatus, &jobAttempts, &lockedBy); err != nil {
+			t.Fatalf("query job perm: %v", err)
+		}
+		if jobStatus != jobs.StatusFailed || jobAttempts != 1 || lockedBy != nil {
+			t.Fatalf("expected permanent FAILED at attempt 1 with nil lock, got status=%s attempts=%d locked_by=%v",
+				jobStatus, jobAttempts, lockedBy)
+		}
+
+		gotPerm, err := repSvc.GetByID(ctx, adminUser, repPerm.ID)
+		if err != nil {
+			t.Fatalf("GetByID repPerm: %v", err)
+		}
+		if gotPerm.Status != report.StatusNeedsReview || gotPerm.LocationCategory != nil || gotPerm.PriorityScore != nil {
+			t.Fatalf("expected repPerm NEEDS_REVIEW with NULL classification, got status=%s class=%+v",
+				gotPerm.Status, gotPerm.Classification)
+		}
+
+		// Second job: worker stays alive and processes next job to DISPATCHED
+		if processed, err := runner.ProcessNext(ctx); err != nil || !processed {
+			t.Fatalf("ProcessNext repNext: processed=%v err=%v", processed, err)
+		}
+		gotNext, err := repSvc.GetByID(ctx, adminUser, repNext.ID)
+		if err != nil {
+			t.Fatalf("GetByID repNext: %v", err)
+		}
+		if gotNext.Status != report.StatusDispatched {
+			t.Fatalf("expected repNext DISPATCHED, got %s", gotNext.Status)
+		}
+	})
+
+	// 5. HTTP 429 RetryAfterError schedules PostgreSQL jobs.run_at >= now + RetryAfter
+	t.Run("5_rate_limit_retry_after_schedules_exact_run_at_in_postgres", func(t *testing.T) {
+		locNote := "Koridor Gedung B"
+		validJPEG := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0xFF, 0xD9}
+		repRL, err := repSvc.Create(ctx, reporter, report.CreateReportInput{
+			Description:  "Lampu koridor gedung B padam satu titik di dekat tangga.",
+			LocationNote: &locNote,
+			Photos: []report.IncomingAttachment{
+				{OriginalFilename: "rl.jpg", Reader: bytes.NewReader(validJPEG)},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Create repRL: %v", err)
+		}
+
+		rlAnalyzer := funcAnalyzer{
+			fn: func(ctx context.Context, in Input) (Result, error) {
+				return Result{}, &RetryAfterError{
+					RetryAfter: 50 * time.Second,
+					Err:        fmt.Errorf("%w: HTTP 429", ErrRateLimited),
+				}
+			},
+		}
+
+		startNow := clk.Now()
+		runner := NewRunner(jobRepo, analysisRepo, repSvc, rlAnalyzer, localStore, clk, logger, RunnerConfig{
+			WorkerID:  "pg-worker-429",
+			Provider:  ProviderGemini,
+			Model:     DefaultGeminiModel,
+			RetryBase: 10 * time.Second,
+			RetryMax:  120 * time.Second,
+		})
+		if processed, err := runner.ProcessNext(ctx); err != nil || !processed {
+			t.Fatalf("ProcessNext repRL: processed=%v err=%v", processed, err)
+		}
+
+		var runAt time.Time
+		var status string
+		if err := scopedDB.Pool().QueryRow(ctx, `
+			SELECT status, run_at FROM jobs WHERE dedupe_key = $1
+		`, "ai:"+repRL.ID+":1").Scan(&status, &runAt); err != nil {
+			t.Fatalf("query job rl: %v", err)
+		}
+		wantRunAt := startNow.Add(50 * time.Second)
+		diff := runAt.Sub(wantRunAt)
+		if diff < 0 {
+			diff = -diff
+		}
+		if status != jobs.StatusQueued || diff > time.Millisecond {
+			t.Fatalf("expected QUEUED at %s (±1ms), got status=%s run_at=%s", wantRunAt, status, runAt)
+		}
+	})
 }
 
 func TestRunnerFiltersOutVideoAttachmentsUnit(t *testing.T) {

@@ -37,6 +37,8 @@ services:
       UPLOAD_MAX_VIDEO_BYTES: ${UPLOAD_MAX_VIDEO_BYTES:-26214400}
       UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-5}
       APP_PUBLIC_ORIGINS: ${APP_PUBLIC_ORIGINS:-http://localhost:3000}
+      # Least-privilege: API process never calls Gemini directly; only worker needs GEMINI_API_KEY
+      GEMINI_API_KEY: ""
     volumes:
       - uploads_data:/data/uploads
     depends_on:
@@ -72,6 +74,13 @@ services:
       UPLOAD_MAX_VIDEO_BYTES: ${UPLOAD_MAX_VIDEO_BYTES:-26214400}
       UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-5}
       AI_PROVIDER: ${AI_PROVIDER:-mock}
+      AI_TIMEOUT: ${AI_TIMEOUT:-30s}
+      AI_MAX_ATTEMPTS: ${AI_MAX_ATTEMPTS:-3}
+      AI_RETRY_BASE: ${AI_RETRY_BASE:-10s}
+      AI_RETRY_MAX: ${AI_RETRY_MAX:-120s}
+      AI_JOB_LEASE: ${AI_JOB_LEASE:-90s}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}
     volumes:
       - uploads_data:/data/uploads

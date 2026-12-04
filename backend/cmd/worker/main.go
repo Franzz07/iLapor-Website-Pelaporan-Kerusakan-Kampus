@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"ilapor/backend/internal/analysis"
+	"ilapor/backend/internal/analysis/gemini"
 	"ilapor/backend/internal/config"
 	"ilapor/backend/internal/jobs"
 	"ilapor/backend/internal/platform/clock"
@@ -239,10 +240,13 @@ func main() {
 
 	jobRepo := jobs.NewRepository(db, clk)
 	analysisRepo := analysis.NewRepository(db)
-	analyzer := analysis.NewMockAnalyzer()
+	analyzer, aiModel, promptVer := buildAIAnalyzer(cfg, logger)
 
 	aiRunner := analysis.NewRunner(jobRepo, analysisRepo, repSvc, analyzer, store, clk, logger, analysis.RunnerConfig{
 		WorkerID:       jobs.NewWorkerID(),
+		Provider:       cfg.AIProvider,
+		Model:          aiModel,
+		PromptVersion:  promptVer,
 		Concurrency:    cfg.WorkerAIConcurrency,
 		PollInterval:   cfg.AIPollInterval,
 		ReaperInterval: cfg.JobReaperInterval,
@@ -251,6 +255,7 @@ func main() {
 		RetryBase:      cfg.AIRetryBase,
 		RetryMax:       cfg.AIRetryMax,
 		MaxPhotoBytes:  cfg.UploadMaxBytes,
+		MaxPhotos:      cfg.UploadMaxFiles,
 	})
 
 	hasRole := func(target string) bool {
@@ -296,6 +301,24 @@ func main() {
 
 	wg.Wait()
 	logger.Info("ilapor background worker stopped cleanly")
+}
+
+func buildAIAnalyzer(cfg config.Config, logger *slog.Logger) (analysis.Analyzer, string, string) {
+	if strings.EqualFold(strings.TrimSpace(cfg.AIProvider), analysis.ProviderGemini) {
+		ga := gemini.NewAnalyzer(gemini.Config{
+			APIKey: cfg.GeminiAPIKey,
+			Model:  cfg.GeminiModel,
+		})
+		if strings.TrimSpace(cfg.GeminiAPIKey) == "" && logger != nil {
+			logger.Warn("AI_PROVIDER is set to gemini without GEMINI_API_KEY; AI jobs will transition directly to NEEDS_REVIEW",
+				slog.String("model", ga.Model()),
+			)
+		}
+		return ga, ga.Model(), ga.PromptVersion()
+	}
+
+	ma := analysis.NewMockAnalyzer()
+	return ma, "mock-deterministic-v1", ma.PromptVersion
 }
 
 func runWorkerProbe(addr string) error {

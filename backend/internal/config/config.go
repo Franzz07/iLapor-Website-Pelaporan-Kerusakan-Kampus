@@ -52,6 +52,8 @@ type Config struct {
 	AIRetryMax      time.Duration
 	AIJobLease      time.Duration
 	AIPollInterval  time.Duration
+	GeminiAPIKey    string
+	GeminiModel     string
 	TelegramEnabled bool
 
 	// SLA 24/7 calendar policy durations (configurable via env for demo)
@@ -150,13 +152,15 @@ func LoadFromLookup(lookup LookupFunc) (Config, error) {
 		WorkerAIConcurrency:     getInt("WORKER_AI_CONCURRENCY", 2),
 		WorkerHeartbeatInterval: getDur("WORKER_HEARTBEAT_INTERVAL", 10*time.Second),
 		JobReaperInterval:       getDur("JOB_REAPER_INTERVAL", 30*time.Second),
-		AIProvider:              getStr("AI_PROVIDER", "mock"),
+		AIProvider:              strings.ToLower(getStr("AI_PROVIDER", "mock")),
 		AITimeout:               getDur("AI_TIMEOUT", 30*time.Second),
 		AIMaxAttempts:           getInt("AI_MAX_ATTEMPTS", 3),
 		AIRetryBase:             getDur("AI_RETRY_BASE", 10*time.Second),
 		AIRetryMax:              getDur("AI_RETRY_MAX", 120*time.Second),
 		AIJobLease:              getDur("AI_JOB_LEASE", 90*time.Second),
 		AIPollInterval:          getDur("AI_POLL_INTERVAL", 2*time.Second),
+		GeminiAPIKey:            getStr("GEMINI_API_KEY", ""),
+		GeminiModel:             getStr("GEMINI_MODEL", "gemini-3.8-flash"),
 		TelegramEnabled:         strings.EqualFold(getStr("TELEGRAM_ENABLED", "false"), "true"),
 		SLAManualReview:         getDur("SLA_MANUAL_REVIEW", 15*time.Minute),
 		SLAP5Response:           getDur("SLA_P5_RESPONSE", 15*time.Minute),
@@ -201,6 +205,9 @@ func LoadFromLookup(lookup LookupFunc) (Config, error) {
 			errs = append(errs, fmt.Errorf("unknown worker role %q in WORKER_ROLES", r))
 		}
 	}
+	if cfg.AIProvider != "mock" && cfg.AIProvider != "gemini" {
+		errs = append(errs, fmt.Errorf("unsupported AI_PROVIDER %q (must be mock or gemini)", cfg.AIProvider))
+	}
 
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
@@ -211,23 +218,25 @@ func LoadFromLookup(lookup LookupFunc) (Config, error) {
 // SafeSummary returns non-sensitive configuration attributes safe for structured startup logs.
 func (c Config) SafeSummary() map[string]any {
 	return map[string]any{
-		"app_env":             c.AppEnv,
-		"http_addr":           c.HTTPAddr,
-		"http_read_timeout":   c.HTTPReadTimeout.String(),
-		"http_write_timeout":  c.HTTPWriteTimeout.String(),
-		"proxy_timeout":       c.ProxyTimeout.String(),
-		"trusted_proxy_cidrs": c.TrustedProxyCIDRs,
-		"session_ttl":         c.SessionTTL.String(),
-		"cookie_secure":       c.CookieSecure,
+		"app_env":                c.AppEnv,
+		"http_addr":              c.HTTPAddr,
+		"http_read_timeout":      c.HTTPReadTimeout.String(),
+		"http_write_timeout":     c.HTTPWriteTimeout.String(),
+		"proxy_timeout":          c.ProxyTimeout.String(),
+		"trusted_proxy_cidrs":    c.TrustedProxyCIDRs,
+		"session_ttl":            c.SessionTTL.String(),
+		"cookie_secure":          c.CookieSecure,
 		"upload_dir":             c.UploadDir,
 		"upload_max_bytes":       c.UploadMaxBytes,
 		"upload_max_video_bytes": c.UploadVideoMaxBytes,
 		"upload_max_files":       c.UploadMaxFiles,
-		"worker_health_addr":  c.WorkerHealthAddr,
-		"worker_roles":        c.WorkerRoles,
-		"ai_provider":         c.AIProvider,
-		"telegram_enabled":    c.TelegramEnabled,
-		"database_configured": c.DatabaseURL != "",
+		"worker_health_addr":     c.WorkerHealthAddr,
+		"worker_roles":           c.WorkerRoles,
+		"ai_provider":            c.AIProvider,
+		"gemini_model":           c.GeminiModel,
+		"gemini_api_key_set":     c.GeminiAPIKey != "",
+		"telegram_enabled":       c.TelegramEnabled,
+		"database_configured":    c.DatabaseURL != "",
 	}
 }
 

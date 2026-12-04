@@ -191,9 +191,12 @@ func (r *Repository) SaveAnalysisAttempt(ctx context.Context, rec AttemptRecord)
 	return nil
 }
 
-// RunnerConfig holds timing and concurrency parameters for the AI worker runner.
+// RunnerConfig holds timing, provider metadata, and concurrency parameters for the AI worker runner.
 type RunnerConfig struct {
 	WorkerID       string
+	Provider       string
+	Model          string
+	PromptVersion  string
 	Concurrency    int
 	PollInterval   time.Duration
 	ReaperInterval time.Duration
@@ -202,6 +205,7 @@ type RunnerConfig struct {
 	RetryBase      time.Duration
 	RetryMax       time.Duration
 	MaxPhotoBytes  int64
+	MaxPhotos      int
 }
 
 // Runner coordinates claiming AI_ANALYSIS jobs from PostgreSQL, invoking the Analyzer,
@@ -235,6 +239,19 @@ func NewRunner(
 	if strings.TrimSpace(cfg.WorkerID) == "" {
 		cfg.WorkerID = jobs.NewWorkerID()
 	}
+	cfg.Provider = strings.ToLower(strings.TrimSpace(cfg.Provider))
+	if cfg.Provider == "" {
+		cfg.Provider = ProviderMock
+	}
+	cfg.Model = strings.TrimSpace(cfg.Model)
+	cfg.PromptVersion = strings.TrimSpace(cfg.PromptVersion)
+	if cfg.PromptVersion == "" {
+		if cfg.Provider == ProviderGemini {
+			cfg.PromptVersion = DefaultGeminiPromptVersion
+		} else {
+			cfg.PromptVersion = DefaultPromptVersion
+		}
+	}
 	if cfg.Concurrency <= 0 {
 		cfg.Concurrency = 2
 	}
@@ -258,6 +275,9 @@ func NewRunner(
 	}
 	if cfg.MaxPhotoBytes <= 0 {
 		cfg.MaxPhotoBytes = 5 * 1024 * 1024
+	}
+	if cfg.MaxPhotos <= 0 {
+		cfg.MaxPhotos = 5
 	}
 	return &Runner{
 		queue:    queue,
@@ -313,7 +333,7 @@ func (r *Runner) ProcessNext(ctx context.Context) (processed bool, err error) {
 				slog.String("worker_id", r.cfg.WorkerID),
 				slog.Any("panic", rec),
 			)
-			r.handleFailure(context.Background(), job, reportID, r.clk.Now(), "PANIC", panicMsg)
+			r.handleFailure(context.Background(), job, reportID, r.clk.Now(), "PANIC", panicMsg, false, 0)
 			processed = true
 			err = nil
 		}
@@ -341,7 +361,7 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job jobs.Job, reportID s
 			_ = r.queue.Complete(ctx, job.ID, r.cfg.WorkerID)
 			return
 		}
-		r.handleFailure(ctx, job, reportID, startedAt, ErrCodeNetwork, err.Error())
+		r.handleFailure(ctx, job, reportID, startedAt, ErrCodeNetwork, err.Error(), false, 0)
 		return
 	}
 
@@ -366,8 +386,9 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job jobs.Job, reportID s
 	_ = r.loader.SaveAnalysisAttempt(ctx, AttemptRecord{
 		ReportID:      reportID,
 		Attempt:       job.Attempts,
-		Provider:      ProviderMock,
-		PromptVersion: DefaultPromptVersion,
+		Provider:      r.cfg.Provider,
+		Model:         r.cfg.Model,
+		PromptVersion: r.cfg.PromptVersion,
 		Status:        "PROCESSING",
 		StartedAt:     startedAt,
 	})
@@ -380,15 +401,26 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job jobs.Job, reportID s
 			if !attachment.IsImageMime(pref.MimeType) {
 				continue
 			}
+			if len(photos) >= r.cfg.MaxPhotos {
+				break
+			}
 			rc, openErr := r.fileStor.Open(ctx, pref.StorageKey)
 			if openErr != nil {
-				r.handleFailure(ctx, job, reportID, startedAt, ErrCodeNetwork, "read before photo from shared storage failed")
+				r.handleFailure(ctx, job, reportID, startedAt, ErrCodePhotoRead, "read before photo from shared storage failed", false, 0)
 				return
 			}
 			data, readErr := io.ReadAll(io.LimitReader(rc, r.cfg.MaxPhotoBytes+1))
 			_ = rc.Close()
 			if readErr != nil {
-				r.handleFailure(ctx, job, reportID, startedAt, ErrCodeNetwork, "read before photo stream failed")
+				r.handleFailure(ctx, job, reportID, startedAt, ErrCodePhotoRead, "read before photo stream failed", false, 0)
+				return
+			}
+			if len(data) == 0 {
+				r.handleFailure(ctx, job, reportID, startedAt, ErrCodePhotoRead, "before photo file is empty", false, 0)
+				return
+			}
+			if int64(len(data)) > r.cfg.MaxPhotoBytes {
+				r.handleFailure(ctx, job, reportID, startedAt, ErrCodePhotoRead, "before photo exceeds maximum size limit", false, 0)
 				return
 			}
 			photos = append(photos, PhotoInput{
@@ -409,18 +441,15 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job jobs.Job, reportID s
 	cancel()
 
 	if analyzeErr != nil {
-		errCode := ErrCodeNetwork
-		if errors.Is(analyzeErr, context.DeadlineExceeded) {
-			errCode = ErrCodeTimeout
-		}
-		r.handleFailure(ctx, job, reportID, startedAt, errCode, analyzeErr.Error())
+		errCode, permanent, retryAfter := classifyAnalyzeError(analyzeErr)
+		r.handleFailure(ctx, job, reportID, startedAt, errCode, analyzeErr.Error(), permanent, retryAfter)
 		return
 	}
 
 	// 4. Strictly validate Analyzer output (enum category, priority 1..5, summary & reason non-empty)
 	validRes, valErr := ValidateResult(rawRes)
 	if valErr != nil {
-		r.handleFailure(ctx, job, reportID, startedAt, ErrCodeInvalidOutput, valErr.Error())
+		r.handleFailure(ctx, job, reportID, startedAt, ErrCodeInvalidOutput, valErr.Error(), false, 0)
 		return
 	}
 
@@ -463,7 +492,7 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job jobs.Job, reportID s
 			PriorityReason:   validRes.PriorityReason,
 		})
 		if applyErr != nil {
-			r.handleFailure(ctx, job, reportID, startedAt, ErrCodeNetwork, applyErr.Error())
+			r.handleFailure(ctx, job, reportID, startedAt, ErrCodeNetwork, applyErr.Error(), false, 0)
 			return
 		}
 		r.logger.InfoContext(ctx, "AI classification processed",
@@ -485,15 +514,55 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job jobs.Job, reportID s
 	}
 }
 
-func (r *Runner) handleFailure(ctx context.Context, job jobs.Job, reportID string, startedAt time.Time, errCode, rawErrMsg string) {
+func classifyAnalyzeError(err error) (errCode string, permanent bool, retryAfter time.Duration) {
+	var raErr *RetryAfterError
+	if errors.As(err, &raErr) && raErr != nil && raErr.RetryAfter > 0 {
+		retryAfter = raErr.RetryAfter
+	}
+
+	switch {
+	case errors.Is(err, ErrMissingAPIKey):
+		return ErrCodeConfig, true, 0
+	case errors.Is(err, ErrProviderAuth):
+		return ErrCodeAuth, true, 0
+	case errors.Is(err, context.DeadlineExceeded):
+		return ErrCodeTimeout, false, 0
+	case errors.Is(err, ErrRateLimited):
+		return ErrCodeRateLimit, false, retryAfter
+	case errors.Is(err, ErrInvalidAIOutput):
+		return ErrCodeInvalidOutput, false, 0
+	case errors.Is(err, ErrPhotoRead):
+		return ErrCodePhotoRead, false, 0
+	default:
+		return ErrCodeNetwork, false, retryAfter
+	}
+}
+
+func (r *Runner) handleFailure(
+	ctx context.Context,
+	job jobs.Job,
+	reportID string,
+	startedAt time.Time,
+	errCode, rawErrMsg string,
+	permanent bool,
+	retryAfter time.Duration,
+) {
+	opCtx := ctx
+	if opCtx == nil || opCtx.Err() != nil {
+		var cancel context.CancelFunc
+		opCtx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+	}
+
 	finishedAt := r.clk.Now()
 	safeMsg := jobs.SanitizeErrorMessage(rawErrMsg)
 
-	_ = r.loader.SaveAnalysisAttempt(ctx, AttemptRecord{
+	_ = r.loader.SaveAnalysisAttempt(opCtx, AttemptRecord{
 		ReportID:      reportID,
 		Attempt:       job.Attempts,
-		Provider:      ProviderMock,
-		PromptVersion: DefaultPromptVersion,
+		Provider:      r.cfg.Provider,
+		Model:         r.cfg.Model,
+		PromptVersion: r.cfg.PromptVersion,
 		Status:        "FAILED",
 		ErrorCode:     &errCode,
 		ErrorMessage:  &safeMsg,
@@ -501,9 +570,19 @@ func (r *Runner) handleFailure(ctx context.Context, job jobs.Job, reportID strin
 		FinishedAt:    &finishedAt,
 	})
 
-	exhausted, _, failErr := r.queue.FailOrRetry(ctx, job.ID, r.cfg.WorkerID, false, safeMsg, r.cfg.RetryBase, r.cfg.RetryMax)
+	retryBase := r.cfg.RetryBase
+	retryMax := r.cfg.RetryMax
+	if !permanent && retryAfter > 0 {
+		normal := jobs.ComputeBackoff(job.Attempts, retryBase, retryMax)
+		if retryAfter > normal {
+			retryBase = retryAfter
+			retryMax = retryAfter
+		}
+	}
+
+	exhausted, _, failErr := r.queue.FailOrRetry(opCtx, job.ID, r.cfg.WorkerID, permanent, safeMsg, retryBase, retryMax)
 	if failErr != nil {
-		r.logger.WarnContext(ctx, "failed to record job failure/retry (lease may have expired)",
+		r.logger.WarnContext(opCtx, "failed to record job failure/retry (lease may have expired)",
 			slog.String("job_id", job.ID),
 			slog.String("report_id", reportID),
 			slog.String("error", failErr.Error()),
@@ -513,29 +592,35 @@ func (r *Runner) handleFailure(ctx context.Context, job jobs.Job, reportID strin
 
 	if exhausted {
 		note := fmt.Sprintf("Analisis AI gagal setelah %d percobaan (%s); menunggu klasifikasi manual admin.", job.Attempts, errCode)
-		applied, _, revErr := r.workflow.MarkNeedsReview(ctx, reportID, note)
+		if permanent {
+			note = fmt.Sprintf("Analisis AI dihentikan permanen pada percobaan %d (%s); menunggu klasifikasi manual admin.", job.Attempts, errCode)
+		}
+		applied, _, revErr := r.workflow.MarkNeedsReview(opCtx, reportID, note)
 		if revErr != nil {
-			r.logger.ErrorContext(ctx, "failed to transition report to NEEDS_REVIEW after AI retries exhausted",
+			r.logger.ErrorContext(opCtx, "failed to transition report to NEEDS_REVIEW after AI failure",
 				slog.String("job_id", job.ID),
 				slog.String("report_id", reportID),
 				slog.String("error", revErr.Error()),
 			)
 			return
 		}
-		r.logger.WarnContext(ctx, "AI job exhausted max attempts; report transitioned to NEEDS_REVIEW",
+		r.logger.WarnContext(opCtx, "AI job failed permanently or exhausted retries; report transitioned to NEEDS_REVIEW",
 			slog.String("job_id", job.ID),
 			slog.String("report_id", reportID),
 			slog.Int("attempts", job.Attempts),
+			slog.Bool("permanent", permanent),
+			slog.String("error_code", errCode),
 			slog.Bool("needs_review_applied", applied),
 		)
 		return
 	}
 
-	r.logger.InfoContext(ctx, "AI job scheduled for retry with exponential backoff",
+	r.logger.InfoContext(opCtx, "AI job scheduled for retry",
 		slog.String("job_id", job.ID),
 		slog.String("report_id", reportID),
 		slog.Int("attempt", job.Attempts),
 		slog.String("error_code", errCode),
+		slog.String("retry_after", retryAfter.String()),
 	)
 }
 
@@ -560,8 +645,9 @@ func (r *Runner) ReapOnce(ctx context.Context) (int, error) {
 			_ = r.loader.SaveAnalysisAttempt(ctx, AttemptRecord{
 				ReportID:      reportID,
 				Attempt:       item.Job.Attempts,
-				Provider:      ProviderMock,
-				PromptVersion: DefaultPromptVersion,
+				Provider:      r.cfg.Provider,
+				Model:         r.cfg.Model,
+				PromptVersion: r.cfg.PromptVersion,
 				Status:        "FAILED",
 				ErrorCode:     &errCode,
 				ErrorMessage:  &errMsg,
