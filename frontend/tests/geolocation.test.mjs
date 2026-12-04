@@ -66,12 +66,18 @@ test("2. GPS ditolak: menampilkan alasan PERMISSION_DENIED, tidak mengirim koord
 
   let sendCount = 0;
   const submitter = createReportSubmitter();
+  const sampleVideo = new File(
+    [new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70])],
+    "ac-bocor.mp4",
+    { type: "video/mp4" }
+  );
 
   const firstAttempt = await submitter.submit({
     description: "AC ruang kuliah di GKU 204 bocor dan menetes ke lantai",
     category: "CLASSROOM",
     locationNote: "Gedung GKU Lantai 2 Ruang 204",
     photos: [],
+    videos: [sampleVideo],
     mode: "auto_gps",
     captureLocation: () => captureCurrentLocation({ geolocation: deniedGeo }),
     sendReport: async () => {
@@ -101,6 +107,7 @@ test("2. GPS ditolak: menampilkan alasan PERMISSION_DENIED, tidak mengirim koord
     category: "CLASSROOM",
     locationNote: "Gedung GKU Lantai 2 Ruang 204",
     photos: [],
+    videos: [sampleVideo],
     mode: "auto_gps",
     captureLocation: () => captureCurrentLocation({ geolocation: allowedGeo }),
     sendReport: async (fd) => {
@@ -116,6 +123,7 @@ test("2. GPS ditolak: menampilkan alasan PERMISSION_DENIED, tidak mengirim koord
   assert.ok(retryFormData);
   assert.equal(retryFormData.get("latitude"), "-6.974000");
   assert.equal(retryFormData.get("longitude"), "107.631000");
+  assert.equal(retryFormData.getAll("videos").length, 1);
 });
 
 test("3. GPS timeout, tidak tersedia, tidak didukung, atau koordinat tidak valid tidak pernah menghasilkan koordinat palsu", async () => {
@@ -169,13 +177,16 @@ test("3. GPS timeout, tidak tersedia, tidak didukung, atau koordinat tidak valid
 test("4. Pengiriman manual tanpa GPS: wajib catatan lokasi, tidak mengirim lat/lng/accuracy, dan memberi konfirmasi eksplisit", async () => {
   const submitter = createReportSubmitter();
   let sendCount = 0;
+  const samplePhoto = new File([new Uint8Array([0xff, 0xd8, 0xff])], "lampu.jpg", {
+    type: "image/jpeg",
+  });
 
   // Catatan lokasi kosong -> ditolak secara ramah di client
   const emptyNoteOutcome = await submitter.submit({
     description: "Lampu penerangan koridor depan masjid kampus padam total",
     category: "PUBLIC_INFRASTRUCTURE",
     locationNote: "   ",
-    photos: [],
+    photos: [samplePhoto],
     mode: "manual_without_gps",
     sendReport: async () => {
       sendCount += 1;
@@ -192,7 +203,7 @@ test("4. Pengiriman manual tanpa GPS: wajib catatan lokasi, tidak mengirim lat/l
     description: "Lampu penerangan koridor depan masjid kampus padam total",
     category: "PUBLIC_INFRASTRUCTURE",
     locationNote: "Koridor depan Masjid Syamsul Ulum",
-    photos: [],
+    photos: [samplePhoto],
     mode: "manual_without_gps",
     sendReport: async (fd) => {
       sendCount += 1;
@@ -226,12 +237,16 @@ test("5. Anti-duplikasi: klik ganda saat pengambilan GPS masih berjalan tidak me
     },
   };
 
+  const samplePhoto = new File([new Uint8Array([0xff, 0xd8, 0xff])], "pintu.jpg", {
+    type: "image/jpeg",
+  });
+
   const run = () =>
     submitter.submit({
       description: "Pintu toilet pria lantai 2 gedung cacuk rusak engselnya",
       category: "PUBLIC_INFRASTRUCTURE",
       locationNote: "Gedung Cacuk Lantai 2",
-      photos: [],
+      photos: [samplePhoto],
       mode: "auto_gps",
       captureLocation: () => captureCurrentLocation({ geolocation: slowGeo }),
       sendReport: async () => {
@@ -261,4 +276,79 @@ test("6. buildReportFormData menolak koordinat tidak valid agar tidak pernah men
   assert.equal(fd.has("latitude"), false);
   assert.equal(fd.has("longitude"), false);
   assert.equal(fd.has("gps_accuracy_m"), false);
+});
+
+test("7. Bukti wajib minimal satu (foto saja, video saja, atau foto+video) dan menolak >5 file atau format tidak didukung", async () => {
+  const submitter = createReportSubmitter();
+  let gpsTriggered = 0;
+
+  // Tanpa foto dan tanpa video -> ditolak sebelum meminta izin GPS
+  const noEvidence = await submitter.submit({
+    description: "Kaca jendela ruang kelas 201 retak cukup panjang",
+    category: "CLASSROOM",
+    locationNote: "Gedung KU1 Ruang 201",
+    photos: [],
+    videos: [],
+    mode: "auto_gps",
+    captureLocation: async () => {
+      gpsTriggered += 1;
+      return { ok: true, coords: { latitude: -6.97, longitude: 107.63, accuracyM: 5 } };
+    },
+    sendReport: async () => ({ id: "never", ticket_code: "NONE" }),
+  });
+  assert.equal(noEvidence.status, "validation_error");
+  assert.equal(noEvidence.field, "evidence");
+  assert.equal(gpsTriggered, 0);
+
+  // Format video tidak didukung (.mov) -> ditolak
+  const badVideo = new File([new Uint8Array([1, 2, 3])], "clip.mov", {
+    type: "video/quicktime",
+  });
+  const badFormat = await submitter.submit({
+    description: "Kaca jendela ruang kelas 201 retak cukup panjang",
+    category: "CLASSROOM",
+    locationNote: "Gedung KU1 Ruang 201",
+    photos: [],
+    videos: [badVideo],
+    mode: "manual_without_gps",
+    sendReport: async () => ({ id: "never", ticket_code: "NONE" }),
+  });
+  assert.equal(badFormat.status, "validation_error");
+  assert.equal(badFormat.field, "evidence");
+
+  // Lebih dari 5 bukti gabungan -> ditolak
+  const validImg = (i) =>
+    new File([new Uint8Array([0xff, 0xd8, 0xff])], `p${i}.jpg`, { type: "image/jpeg" });
+  const validVid = (i) =>
+    new File([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], `v${i}.webm`, { type: "video/webm" });
+
+  const tooMany = await submitter.submit({
+    description: "Kaca jendela ruang kelas 201 retak cukup panjang",
+    category: "CLASSROOM",
+    locationNote: "Gedung KU1 Ruang 201",
+    photos: [validImg(1), validImg(2), validImg(3), validImg(4)],
+    videos: [validVid(1), validVid(2)],
+    mode: "manual_without_gps",
+    sendReport: async () => ({ id: "never", ticket_code: "NONE" }),
+  });
+  assert.equal(tooMany.status, "validation_error");
+  assert.equal(tooMany.field, "evidence");
+
+  // Foto + Video sekaligus (total <= 5) -> berhasil dikirim di field photos dan videos
+  let capturedFd = null;
+  const bothOutcome = await submitter.submit({
+    description: "Kaca jendela ruang kelas 201 retak cukup panjang",
+    category: "CLASSROOM",
+    locationNote: "Gedung KU1 Ruang 201",
+    photos: [validImg(1), validImg(2)],
+    videos: [validVid(1)],
+    mode: "manual_without_gps",
+    sendReport: async (fd) => {
+      capturedFd = fd;
+      return { id: "rep-both", ticket_code: "ILP-2026-0099" };
+    },
+  });
+  assert.equal(bothOutcome.status, "submitted");
+  assert.equal(capturedFd.getAll("photos").length, 2);
+  assert.equal(capturedFd.getAll("videos").length, 1);
 });

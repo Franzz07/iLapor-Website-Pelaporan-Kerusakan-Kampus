@@ -34,7 +34,8 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgres://ilapor:ilapor_dev_local_only_change_me@postgres:5432/ilapor?sslmode=disable}
       UPLOAD_DIR: ${UPLOAD_DIR:-/data/uploads}
       UPLOAD_MAX_BYTES: ${UPLOAD_MAX_BYTES:-5242880}
-      UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-3}
+      UPLOAD_MAX_VIDEO_BYTES: ${UPLOAD_MAX_VIDEO_BYTES:-26214400}
+      UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-5}
       APP_PUBLIC_ORIGINS: ${APP_PUBLIC_ORIGINS:-http://localhost:3000}
     volumes:
       - uploads_data:/data/uploads
@@ -67,6 +68,9 @@ services:
       WORKER_HEARTBEAT_INTERVAL: ${WORKER_HEARTBEAT_INTERVAL:-10s}
       DATABASE_URL: ${DATABASE_URL:-postgres://ilapor:ilapor_dev_local_only_change_me@postgres:5432/ilapor?sslmode=disable}
       UPLOAD_DIR: ${UPLOAD_DIR:-/data/uploads}
+      UPLOAD_MAX_BYTES: ${UPLOAD_MAX_BYTES:-5242880}
+      UPLOAD_MAX_VIDEO_BYTES: ${UPLOAD_MAX_VIDEO_BYTES:-26214400}
+      UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-5}
       AI_PROVIDER: ${AI_PROVIDER:-mock}
       TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}
     volumes:

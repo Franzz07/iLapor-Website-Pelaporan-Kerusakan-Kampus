@@ -17,6 +17,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"ilapor/backend/internal/attachment"
 	"ilapor/backend/internal/auth"
 	"ilapor/backend/internal/jobs"
 	"ilapor/backend/internal/platform/database"
@@ -314,6 +315,15 @@ func (m *memoryWorkflowAndLoader) LoadReportForAnalysis(_ context.Context, repor
 	if rep.LocationNote != nil {
 		loc = *rep.LocationNote
 	}
+	var refs []BeforePhotoRef
+	for _, att := range rep.Attachments {
+		if att.Kind == "BEFORE" {
+			refs = append(refs, BeforePhotoRef{
+				StorageKey: att.StorageKey,
+				MimeType:   att.MimeType,
+			})
+		}
+	}
 	return ReportSnapshot{
 		ID:             rep.ID,
 		Description:    rep.Description,
@@ -322,6 +332,7 @@ func (m *memoryWorkflowAndLoader) LoadReportForAnalysis(_ context.Context, repor
 		AIStatus:       rep.AIStatus,
 		CategorySource: rep.CategorySource,
 		PrioritySource: rep.PrioritySource,
+		BeforePhotos:   refs,
 	}, nil
 }
 
@@ -691,6 +702,16 @@ func TestWorkerAIRunnerPostgresIntegration(t *testing.T) {
 		createdRep, err := repSvc.Create(ctx, reporter, report.CreateReportInput{
 			Description:  "Jalan berlubang di depan gedung perpustakaan.",
 			LocationNote: &locNote,
+			Photos: []report.IncomingAttachment{
+				{
+					OriginalFilename: "jalan.mp4",
+					Reader: bytes.NewReader([]byte{
+						0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
+						0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'm', 'p', '4', '2',
+						0x00, 0x00, 0x00, 0x10, 'm', 'd', 'a', 't', 1, 2, 3, 4, 5, 6, 7, 8,
+					}),
+				},
+			},
 		})
 		if err != nil {
 			t.Fatalf("Create: %v", err)
@@ -744,6 +765,12 @@ func TestWorkerAIRunnerPostgresIntegration(t *testing.T) {
 		createdRep, err := repSvc.Create(ctx, reporter, report.CreateReportInput{
 			Description:  "Pintu bilik toilet umum gedung C lepas dari engselnya.",
 			LocationNote: &locNote,
+			Photos: []report.IncomingAttachment{
+				{
+					OriginalFilename: "pintu.jpg",
+					Reader:           bytes.NewReader([]byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0xFF, 0xD9}),
+				},
+			},
 		})
 		if err != nil {
 			t.Fatalf("Create: %v", err)
@@ -790,4 +817,67 @@ func TestWorkerAIRunnerPostgresIntegration(t *testing.T) {
 			t.Fatalf("NEEDS_REVIEW must have NULL category and priority, got %+v", finalRep.Classification)
 		}
 	})
+}
+
+func TestRunnerFiltersOutVideoAttachmentsUnit(t *testing.T) {
+	ctx := context.Background()
+	clk := newAdjustableClock(time.Now().UTC())
+	queue := newMemoryQueue(clk)
+	mem := newMemoryWorkflowAndLoader()
+
+	uploadDir := t.TempDir()
+	localStore, err := storage.NewLocalStorage(uploadDir)
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	jpegData := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0xFF, 0xD9}
+	if err := localStore.Put(ctx, "before/photo-1.jpg", bytes.NewReader(jpegData)); err != nil {
+		t.Fatalf("Put photo: %v", err)
+	}
+	// Intentionally do NOT write before/video-1.mp4 on disk: if Runner tried to open it, the job would fail!
+
+	repID := "11111111-2222-4333-8444-555555555555"
+	loc := "Gedung TULT Ruang 0304"
+	mem.AddReport(report.Report{
+		ID:           repID,
+		Description:  "Proyektor ruang kuliah mati dan kabel HDMI terkelupas.",
+		LocationNote: &loc,
+		Status:       report.StatusSubmitted,
+		AIStatus:     report.AIStatusPending,
+		Attachments: []attachment.Attachment{
+			{ID: "att-1", Kind: attachment.KindBefore, StorageKey: "before/photo-1.jpg", MimeType: attachment.MimeJPEG},
+			{ID: "att-2", Kind: attachment.KindBefore, StorageKey: "before/video-1.mp4", MimeType: attachment.MimeMP4},
+		},
+	})
+	_, _, _ = queue.Enqueue(ctx, jobs.EnqueueInput{
+		Type:        jobs.TypeAIAnalysis,
+		Payload:     map[string]string{"report_id": repID},
+		DedupeKey:   "ai:" + repID + ":1",
+		MaxAttempts: 3,
+	})
+
+	var receivedPhotos []PhotoInput
+	spyAnalyzer := funcAnalyzer{
+		fn: func(ctx context.Context, in Input) (Result, error) {
+			receivedPhotos = append([]PhotoInput(nil), in.Photos...)
+			return NewMockAnalyzer().Analyze(ctx, in)
+		},
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	runner := NewRunner(queue, mem, mem, spyAnalyzer, localStore, clk, logger, RunnerConfig{
+		WorkerID: "unit-video-skip-worker",
+	})
+
+	processed, err := runner.ProcessNext(ctx)
+	if err != nil || !processed {
+		t.Fatalf("ProcessNext: processed=%v err=%v", processed, err)
+	}
+	if len(receivedPhotos) != 1 || receivedPhotos[0].MimeType != attachment.MimeJPEG {
+		t.Fatalf("expected Analyzer to receive ONLY 1 image/jpeg attachment, got %d (%+v)", len(receivedPhotos), receivedPhotos)
+	}
+	if got := mem.GetReport(repID); got.Status != report.StatusDispatched {
+		t.Fatalf("expected report DISPATCHED, got %s", got.Status)
+	}
 }

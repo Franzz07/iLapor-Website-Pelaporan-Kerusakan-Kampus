@@ -168,12 +168,62 @@ export function captureCurrentLocation(
   });
 }
 
+export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+export const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
+export const MAX_EVIDENCE_FILES = 5;
+
+export const ALLOWED_PHOTO_MIMES = ["image/jpeg", "image/png", "image/webp"] as const;
+export const ALLOWED_VIDEO_MIMES = ["video/mp4", "video/webm"] as const;
+
+export function validateEvidenceFiles(
+  photos: File[],
+  videos: File[]
+): string | null {
+  const total = photos.length + videos.length;
+  if (total === 0) {
+    return "Lampirkan minimal satu bukti kerusakan berupa foto atau video.";
+  }
+  if (total > MAX_EVIDENCE_FILES) {
+    return `Maksimal ${MAX_EVIDENCE_FILES} bukti gabungan (foto dan video) per laporan.`;
+  }
+  for (const photo of photos) {
+    if (
+      photo.type &&
+      !(ALLOWED_PHOTO_MIMES as readonly string[]).includes(photo.type.toLowerCase())
+    ) {
+      return `Format foto "${photo.name}" tidak didukung. Gunakan JPEG, PNG, atau WebP.`;
+    }
+    if (photo.size <= 0) {
+      return `File foto "${photo.name}" kosong.`;
+    }
+    if (photo.size > MAX_PHOTO_BYTES) {
+      return `Ukuran foto "${photo.name}" melebihi batas 5 MB.`;
+    }
+  }
+  for (const video of videos) {
+    if (
+      video.type &&
+      !(ALLOWED_VIDEO_MIMES as readonly string[]).includes(video.type.toLowerCase())
+    ) {
+      return `Format video "${video.name}" tidak didukung. Gunakan MP4 atau WebM.`;
+    }
+    if (video.size <= 0) {
+      return `File video "${video.name}" kosong.`;
+    }
+    if (video.size > MAX_VIDEO_BYTES) {
+      return `Ukuran video "${video.name}" melebihi batas 25 MB.`;
+    }
+  }
+  return null;
+}
+
 export interface BuildReportFormDataInput {
   description: string;
   category: ReportLocationCategory;
   locationNote?: string;
   coords?: GeoCoordinates | null;
   photos: File[];
+  videos?: File[];
 }
 
 export function buildReportFormData(input: BuildReportFormDataInput): FormData {
@@ -202,6 +252,9 @@ export function buildReportFormData(input: BuildReportFormDataInput): FormData {
   for (const photo of input.photos) {
     fd.append("photos", photo);
   }
+  for (const video of input.videos || []) {
+    fd.append("videos", video);
+  }
 
   return fd;
 }
@@ -213,6 +266,7 @@ export interface SubmitReportParams<TReport extends { id: string; ticket_code: s
   category: ReportLocationCategory;
   locationNote: string;
   photos: File[];
+  videos?: File[];
   mode: "auto_gps" | "manual_without_gps";
   captureLocation?: () => Promise<GeoCaptureResult>;
   sendReport: (formData: FormData) => Promise<TReport>;
@@ -228,7 +282,7 @@ export type SubmitReportOutcome<TReport extends { id: string; ticket_code: strin
     }
   | {
       status: "validation_error";
-      field: "description" | "location_note";
+      field: "description" | "location_note" | "evidence";
       message: string;
     }
   | {
@@ -260,6 +314,16 @@ export function createReportSubmitter() {
           status: "validation_error",
           field: "description",
           message: "Deskripsi kerusakan wajib diisi minimal 10 karakter.",
+        };
+      }
+
+      const videos = params.videos || [];
+      const evidenceError = validateEvidenceFiles(params.photos, videos);
+      if (evidenceError) {
+        return {
+          status: "validation_error",
+          field: "evidence",
+          message: evidenceError,
         };
       }
 
@@ -297,6 +361,7 @@ export function createReportSubmitter() {
           locationNote: trimmedLocationNote,
           coords,
           photos: params.photos,
+          videos,
         });
 
         const created = await params.sendReport(fd);

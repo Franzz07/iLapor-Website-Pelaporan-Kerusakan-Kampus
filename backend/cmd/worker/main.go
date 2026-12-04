@@ -234,7 +234,8 @@ func main() {
 		P1Resolution: cfg.SLAP1Resolution,
 	}
 	repRepo := report.NewRepository(db)
-	repSvc := report.NewService(repRepo, store, clk, slaPolicy, cfg.UploadMaxBytes, cfg.UploadMaxFiles)
+	repSvc := report.NewService(repRepo, store, clk, slaPolicy, cfg.UploadMaxBytes, cfg.UploadMaxFiles).
+		WithVideoMaxBytes(cfg.UploadVideoMaxBytes)
 
 	jobRepo := jobs.NewRepository(db, clk)
 	analysisRepo := analysis.NewRepository(db)

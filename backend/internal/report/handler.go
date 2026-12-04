@@ -1,14 +1,15 @@
 package report
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -93,7 +94,9 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	var err error
 
 	if strings.HasPrefix(ct, "multipart/form-data") {
-		in, err = h.parseMultipartCreate(w, r)
+		var cleanup func()
+		in, cleanup, err = h.parseMultipartCreate(w, r)
+		defer cleanup()
 		if err != nil {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err, &maxBytesErr) {
@@ -135,13 +138,26 @@ func (h *Handler) handleCreate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) parseMultipartCreate(w http.ResponseWriter, r *http.Request) (CreateReportInput, error) {
-	maxRequestBytes := int64(h.svc.UploadMaxFiles())*h.svc.UploadMaxBytes() + multipartOverheadBytes
+// parseMultipartCreate reads report fields and evidence files. Each file is spooled to a private temp file
+// (bounded by the largest per-file limit) so videos never sit in RAM and later form fields stay readable.
+// The returned cleanup closes and removes every temp file and must always be called.
+func (h *Handler) parseMultipartCreate(w http.ResponseWriter, r *http.Request) (CreateReportInput, func(), error) {
+	policy := h.svc.EvidencePolicy()
+	maxRequestBytes := int64(h.svc.UploadMaxFiles())*policy.LargestMaxBytes() + multipartOverheadBytes
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
+
+	var spooled []*os.File
+	cleanup := func() {
+		for _, f := range spooled {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
+		spooled = nil
+	}
 
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return CreateReportInput{}, &ValidationError{
+		return CreateReportInput{}, cleanup, &ValidationError{
 			Fields: []httpx.FieldError{{Field: "body", Message: "request multipart/form-data tidak valid"}},
 		}
 	}
@@ -150,7 +166,7 @@ func (h *Handler) parseMultipartCreate(w http.ResponseWriter, r *http.Request) (
 	if rawExpected := strings.TrimSpace(r.Header.Get("X-Expected-File-Size")); rawExpected != "" {
 		parsedSize, parseErr := strconv.ParseInt(rawExpected, 10, 64)
 		if parseErr != nil || parsedSize <= 0 {
-			return CreateReportInput{}, attachment.ErrMetadataMismatch
+			return CreateReportInput{}, cleanup, attachment.ErrMetadataMismatch
 		}
 		declaredSize = parsedSize
 	}
@@ -164,27 +180,35 @@ func (h *Handler) parseMultipartCreate(w http.ResponseWriter, r *http.Request) (
 			break
 		}
 		if partErr != nil {
-			return CreateReportInput{}, partErr
+			return CreateReportInput{}, cleanup, partErr
 		}
 
 		formName := part.FormName()
 		rawFilename := extractRawFilename(part)
 
-		if rawFilename != "" || formName == "photos" || formName == "photo" || formName == "file" {
+		if rawFilename != "" || attachment.IsEvidenceFormField(formName) {
 			if len(in.Photos) >= h.svc.UploadMaxFiles() {
 				_ = part.Close()
-				return CreateReportInput{}, attachment.ErrTooManyAttachments
+				return CreateReportInput{}, cleanup, attachment.ErrTooManyAttachments
 			}
-			// Buffer up to UploadMaxBytes + 1 so subsequent form fields in the multipart stream can still be read
-			// while StreamValidateAndStore enforces exact magic bytes and size limit.
-			data, readErr := io.ReadAll(io.LimitReader(part, h.svc.UploadMaxBytes()+1))
+			tmp, tmpErr := os.CreateTemp("", "ilapor-evidence-*")
+			if tmpErr != nil {
+				_ = part.Close()
+				return CreateReportInput{}, cleanup, fmt.Errorf("%w: create spool file: %v", attachment.ErrStorageFailure, tmpErr)
+			}
+			spooled = append(spooled, tmp)
+			// Copy at most largest+1 bytes; StreamValidateAndStoreMedia applies the exact per-type limit.
+			_, copyErr := io.Copy(tmp, io.LimitReader(part, policy.LargestMaxBytes()+1))
 			_ = part.Close()
-			if readErr != nil {
-				return CreateReportInput{}, readErr
+			if copyErr != nil {
+				return CreateReportInput{}, cleanup, copyErr
+			}
+			if _, seekErr := tmp.Seek(0, io.SeekStart); seekErr != nil {
+				return CreateReportInput{}, cleanup, fmt.Errorf("%w: rewind spool file: %v", attachment.ErrStorageFailure, seekErr)
 			}
 			in.Photos = append(in.Photos, IncomingAttachment{
 				OriginalFilename: rawFilename,
-				Reader:           bytes.NewReader(data),
+				Reader:           tmp,
 				DeclaredSize:     declaredSize,
 			})
 			continue
@@ -193,7 +217,7 @@ func (h *Handler) parseMultipartCreate(w http.ResponseWriter, r *http.Request) (
 		valBytes, readErr := io.ReadAll(io.LimitReader(part, 8192))
 		_ = part.Close()
 		if readErr != nil {
-			return CreateReportInput{}, readErr
+			return CreateReportInput{}, cleanup, readErr
 		}
 		val := strings.TrimSpace(string(valBytes))
 
@@ -242,9 +266,9 @@ func (h *Handler) parseMultipartCreate(w http.ResponseWriter, r *http.Request) (
 	}
 
 	if len(fieldErrs) > 0 {
-		return CreateReportInput{}, &ValidationError{Fields: fieldErrs}
+		return CreateReportInput{}, cleanup, &ValidationError{Fields: fieldErrs}
 	}
-	return in, nil
+	return in, cleanup, nil
 }
 
 func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
@@ -609,16 +633,13 @@ func (h *Handler) writeReportError(w http.ResponseWriter, r *http.Request, logMs
 	switch {
 	case errors.As(err, &valErr):
 		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Input laporan tidak valid.", valErr.Fields)
-	case errors.Is(err, attachment.ErrEmptyFile):
-		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_FILE", "File foto yang diunggah kosong.", nil)
-	case errors.Is(err, attachment.ErrUnsupportedFileType):
-		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_FILE", "Format file tidak didukung. Gunakan JPEG, PNG, atau WebP.", nil)
-	case errors.Is(err, attachment.ErrFileTooLarge):
-		httpx.WriteError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Ukuran file melebihi batas maksimum.", nil)
+	case errors.Is(err, attachment.ErrEmptyFile), errors.Is(err, attachment.ErrUnsupportedFileType),
+		errors.Is(err, attachment.ErrFileTooLarge), errors.Is(err, attachment.ErrMetadataMismatch),
+		errors.Is(err, attachment.ErrVideoNotAllowed):
+		status, code, msg, _ := attachment.MapUploadError(err, h.svc.UploadMaxBytes(), h.svc.UploadVideoMaxBytes())
+		httpx.WriteError(w, r, status, code, msg, nil)
 	case errors.Is(err, attachment.ErrTooManyAttachments):
-		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Jumlah foto untuk laporan ini melebihi batas maksimum.", nil)
-	case errors.Is(err, attachment.ErrMetadataMismatch):
-		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_FILE", "Metadata file tidak sesuai dengan isi file sebenarnya.", nil)
+		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", fmt.Sprintf("Jumlah bukti foto/video melebihi batas maksimum %d file per laporan.", h.svc.UploadMaxFiles()), nil)
 	case errors.Is(err, ErrSpecializationMismatch):
 		httpx.WriteError(w, r, http.StatusForbidden, "SPECIALIZATION_MISMATCH", "Tugas ini bukan untuk spesialisasi Anda.", nil)
 	case errors.Is(err, ErrForbiddenReportAccess), errors.Is(err, ErrTechnicianNotActive):

@@ -206,7 +206,8 @@ func NewHandler(logger *slog.Logger, cfg config.Config, db ReadinessPinger, stor
 		techHandler.RegisterRoutes(mux)
 
 		attRepo := attachment.NewRepository(dbConn)
-		attSvc := attachment.NewService(attRepo, store, cfg.UploadMaxBytes, cfg.UploadMaxFiles)
+		attSvc := attachment.NewService(attRepo, store, cfg.UploadMaxBytes, cfg.UploadMaxFiles).
+			WithVideoMaxBytes(cfg.UploadVideoMaxBytes)
 		attHandler := attachment.NewHandler(attSvc, authSvc, logger)
 		attHandler.RegisterRoutes(mux)
 
@@ -224,7 +225,8 @@ func NewHandler(logger *slog.Logger, cfg config.Config, db ReadinessPinger, stor
 			P1Resolution: cfg.SLAP1Resolution,
 		}
 		repRepo := report.NewRepository(dbConn)
-		repSvc := report.NewService(repRepo, store, clk, slaPolicy, cfg.UploadMaxBytes, cfg.UploadMaxFiles)
+		repSvc := report.NewService(repRepo, store, clk, slaPolicy, cfg.UploadMaxBytes, cfg.UploadMaxFiles).
+			WithVideoMaxBytes(cfg.UploadVideoMaxBytes)
 		repHandler := report.NewHandler(repSvc, authSvc, logger)
 		repHandler.RegisterRoutes(mux)
 	}

@@ -18,22 +18,79 @@ const (
 	SourceTelegram = "TELEGRAM"
 )
 
-// Allowed image MIME types verified by magic bytes.
+// Allowed image and video MIME types verified by magic bytes.
 const (
 	MimeJPEG = "image/jpeg"
 	MimePNG  = "image/png"
 	MimeWebP = "image/webp"
+	MimeMP4  = "video/mp4"
+	MimeWebM = "video/webm"
 )
+
+// Default per-file size limits for evidence media.
+const (
+	DefaultImageMaxBytes int64 = 5 * 1024 * 1024
+	DefaultVideoMaxBytes int64 = 25 * 1024 * 1024
+)
+
+// IsImageMime reports whether mimeType is one of the allowed photo types.
+func IsImageMime(mimeType string) bool {
+	return mimeType == MimeJPEG || mimeType == MimePNG || mimeType == MimeWebP
+}
+
+// IsVideoMime reports whether mimeType is one of the allowed video types.
+func IsVideoMime(mimeType string) bool {
+	return mimeType == MimeMP4 || mimeType == MimeWebM
+}
+
+// MediaPolicy decides which media types are accepted and the per-type size limit.
+// The limit is chosen only after the magic bytes identify the real type.
+type MediaPolicy struct {
+	ImageMaxBytes int64
+	VideoMaxBytes int64
+	AllowVideo    bool
+}
+
+func (p MediaPolicy) normalized() MediaPolicy {
+	if p.ImageMaxBytes <= 0 {
+		p.ImageMaxBytes = DefaultImageMaxBytes
+	}
+	if p.VideoMaxBytes <= 0 {
+		p.VideoMaxBytes = DefaultVideoMaxBytes
+	}
+	return p
+}
+
+// LargestMaxBytes returns the biggest single-file size this policy can accept.
+func (p MediaPolicy) LargestMaxBytes() int64 {
+	p = p.normalized()
+	if p.AllowVideo && p.VideoMaxBytes > p.ImageMaxBytes {
+		return p.VideoMaxBytes
+	}
+	return p.ImageMaxBytes
+}
 
 var (
 	// ErrEmptyFile indicates a 0-byte upload stream.
 	ErrEmptyFile = errors.New("uploaded file is empty")
 
-	// ErrUnsupportedFileType indicates magic bytes are not JPEG, PNG, or WebP.
-	ErrUnsupportedFileType = errors.New("unsupported file format; only JPEG, PNG, and WebP are allowed")
+	// ErrUnsupportedFileType indicates magic bytes are not JPEG, PNG, WebP, MP4, or WebM.
+	ErrUnsupportedFileType = errors.New("unsupported file format; only JPEG, PNG, WebP, MP4, and WebM are allowed")
 
-	// ErrFileTooLarge indicates the stream exceeded UPLOAD_MAX_BYTES.
+	// ErrFileTooLarge indicates the stream exceeded its per-file size limit.
 	ErrFileTooLarge = errors.New("uploaded file exceeds maximum size limit")
+
+	// ErrImageTooLarge indicates a photo exceeded the image size limit (wraps ErrFileTooLarge).
+	ErrImageTooLarge = fmt.Errorf("%w: photo", ErrFileTooLarge)
+
+	// ErrVideoTooLarge indicates a video exceeded the video size limit (wraps ErrFileTooLarge).
+	ErrVideoTooLarge = fmt.Errorf("%w: video", ErrFileTooLarge)
+
+	// ErrVideoNotAllowed indicates a valid video was sent where only photos are accepted (AFTER evidence).
+	ErrVideoNotAllowed = errors.New("video is not allowed for this attachment kind")
+
+	// ErrLastEvidence indicates a reporter tried to delete the only remaining BEFORE evidence of a report.
+	ErrLastEvidence = errors.New("report must keep at least one evidence attachment")
 
 	// ErrTooManyAttachments indicates the report already reached UPLOAD_MAX_FILES for that kind.
 	ErrTooManyAttachments = errors.New("report reached maximum attachment count limit")
@@ -54,7 +111,7 @@ var (
 	ErrStorageFailure = errors.New("file storage operation failed")
 )
 
-// Attachment represents a report photo attachment metadata row.
+// Attachment represents a report photo or video attachment metadata row.
 // StorageKey and SHA256 carry json:"-" so internal filesystem paths/keys are never exposed to clients.
 type Attachment struct {
 	ID                     string    `json:"id"`

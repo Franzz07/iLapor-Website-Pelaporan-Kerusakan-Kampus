@@ -108,7 +108,9 @@ func (r *Repository) LoadReportForAnalysis(ctx context.Context, reportID string)
 	rows, err := r.db.Pool().Query(ctx, `
 		SELECT storage_key, mime_type
 		  FROM report_attachments
-		 WHERE report_id = $1 AND kind = $2
+		 WHERE report_id = $1
+		   AND kind = $2
+		   AND mime_type LIKE 'image/%'
 		 ORDER BY created_at ASC, id ASC
 	`, snap.ID, attachment.KindBefore)
 	if err != nil {
@@ -370,10 +372,14 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job jobs.Job, reportID s
 		StartedAt:     startedAt,
 	})
 
-	// 2. Load BEFORE photos from shared volume /data/uploads (if any)
+	// 2. Load BEFORE photos from shared volume /data/uploads (if any); skip video attachments
+	// because AI analysis currently uses only the description and photo evidence.
 	photos := make([]PhotoInput, 0, len(snap.BeforePhotos))
 	if r.fileStor != nil {
 		for _, pref := range snap.BeforePhotos {
+			if !attachment.IsImageMime(pref.MimeType) {
+				continue
+			}
 			rc, openErr := r.fileStor.Open(ctx, pref.StorageKey)
 			if openErr != nil {
 				r.handleFailure(ctx, job, reportID, startedAt, ErrCodeNetwork, "read before photo from shared storage failed")

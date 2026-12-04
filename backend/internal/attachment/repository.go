@@ -18,7 +18,7 @@ type Store interface {
 	SaveWithLimitTx(ctx context.Context, maxFiles int, rec CreateRecord) (Attachment, error)
 	ListByReport(ctx context.Context, reportID string) ([]Attachment, error)
 	GetByID(ctx context.Context, reportID, attachmentID string) (Attachment, error)
-	DeleteByID(ctx context.Context, reportID, attachmentID string) (storageKey string, err error)
+	DeleteByID(ctx context.Context, reportID, attachmentID string, keepOneBefore bool) (storageKey string, err error)
 }
 
 // Repository implements Store against PostgreSQL using pgx/v5 parameterized queries and transactions.
@@ -277,18 +277,50 @@ func (r *Repository) GetByID(ctx context.Context, reportID, attachmentID string)
 }
 
 // DeleteByID deletes an attachment row belonging to reportID and returns its storage_key for file removal.
-func (r *Repository) DeleteByID(ctx context.Context, reportID, attachmentID string) (string, error) {
+// With keepOneBefore, the parent report row is locked and deleting the last BEFORE attachment is refused
+// with ErrLastEvidence, so concurrent deletes cannot leave a report without evidence.
+func (r *Repository) DeleteByID(ctx context.Context, reportID, attachmentID string, keepOneBefore bool) (string, error) {
 	var storageKey string
-	err := r.db.Pool().QueryRow(ctx, `
-		DELETE FROM report_attachments
-		 WHERE id = $1 AND report_id = $2
-		RETURNING storage_key
-	`, strings.TrimSpace(attachmentID), strings.TrimSpace(reportID)).Scan(&storageKey)
-	if err != nil {
-		if database.IsNotFound(err) {
-			return "", ErrAttachmentNotFound
+	err := r.db.WithTx(ctx, func(tx pgx.Tx) error {
+		if keepOneBefore {
+			var lockedID string
+			if err := tx.QueryRow(ctx, `SELECT id FROM reports WHERE id = $1 FOR UPDATE`,
+				strings.TrimSpace(reportID)).Scan(&lockedID); err != nil {
+				if database.IsNotFound(err) {
+					return ErrReportNotFound
+				}
+				return fmt.Errorf("lock report for attachment delete: %w", err)
+			}
 		}
-		return "", fmt.Errorf("delete attachment by id: %w", err)
+
+		var kind string
+		err := tx.QueryRow(ctx, `
+			DELETE FROM report_attachments
+			 WHERE id = $1 AND report_id = $2
+			RETURNING storage_key, kind
+		`, strings.TrimSpace(attachmentID), strings.TrimSpace(reportID)).Scan(&storageKey, &kind)
+		if err != nil {
+			if database.IsNotFound(err) {
+				return ErrAttachmentNotFound
+			}
+			return fmt.Errorf("delete attachment by id: %w", err)
+		}
+
+		if keepOneBefore && kind == KindBefore {
+			var remaining int
+			if err := tx.QueryRow(ctx, `
+				SELECT count(*) FROM report_attachments WHERE report_id = $1 AND kind = $2
+			`, strings.TrimSpace(reportID), KindBefore).Scan(&remaining); err != nil {
+				return fmt.Errorf("count remaining before attachments: %w", err)
+			}
+			if remaining == 0 {
+				return ErrLastEvidence
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 	return storageKey, nil
 }

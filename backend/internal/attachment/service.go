@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -15,31 +16,57 @@ import (
 // Service coordinates attachment authorization, streaming file validation, filesystem storage,
 // and database metadata persistence with compensation cleanup on failure.
 type Service struct {
-	store    Store
-	fileStor storage.Storage
-	maxBytes int64
-	maxFiles int
+	store         Store
+	fileStor      storage.Storage
+	maxBytes      int64
+	videoMaxBytes int64
+	maxFiles      int
 }
 
-// NewService constructs an Attachment service.
+// NewService constructs an Attachment service. maxBytes is the per-photo limit and maxFiles the
+// per-report, per-kind attachment count (photos and videos combined). The video limit defaults to
+// DefaultVideoMaxBytes and can be changed with WithVideoMaxBytes.
 func NewService(store Store, fileStor storage.Storage, maxBytes int64, maxFiles int) *Service {
 	if maxBytes <= 0 {
-		maxBytes = 5 * 1024 * 1024
+		maxBytes = DefaultImageMaxBytes
 	}
 	if maxFiles <= 0 {
-		maxFiles = 3
+		maxFiles = 5
 	}
 	return &Service{
-		store:    store,
-		fileStor: fileStor,
-		maxBytes: maxBytes,
-		maxFiles: maxFiles,
+		store:         store,
+		fileStor:      fileStor,
+		maxBytes:      maxBytes,
+		videoMaxBytes: DefaultVideoMaxBytes,
+		maxFiles:      maxFiles,
 	}
 }
 
-// MaxBytes returns the configured per-file upload size limit in bytes.
+// WithVideoMaxBytes sets the per-video size limit (ignored when <= 0) and returns s.
+func (s *Service) WithVideoMaxBytes(n int64) *Service {
+	if n > 0 {
+		s.videoMaxBytes = n
+	}
+	return s
+}
+
+// MaxBytes returns the configured per-photo upload size limit in bytes.
 func (s *Service) MaxBytes() int64 {
 	return s.maxBytes
+}
+
+// VideoMaxBytes returns the configured per-video upload size limit in bytes.
+func (s *Service) VideoMaxBytes() int64 {
+	return s.videoMaxBytes
+}
+
+// PolicyFor returns the media policy for kind: BEFORE accepts photos and videos, AFTER photos only.
+func (s *Service) PolicyFor(kind string) MediaPolicy {
+	return MediaPolicy{
+		ImageMaxBytes: s.maxBytes,
+		VideoMaxBytes: s.videoMaxBytes,
+		AllowVideo:    kind == KindBefore,
+	}
 }
 
 // MaxFiles returns the configured per-report attachment count limit per kind.
@@ -56,7 +83,7 @@ type UploadInput struct {
 }
 
 // UploadBefore validates that caller is the REPORTER who owns ReportID, streams and validates
-// the image to shared storage, and records BEFORE attachment metadata in PostgreSQL.
+// the photo or video to shared storage, and records BEFORE attachment metadata in PostgreSQL.
 // If the database transaction fails after the file is written, the file is deleted immediately.
 func (s *Service) UploadBefore(ctx context.Context, caller auth.User, in UploadInput) (Attachment, error) {
 	if caller.Role != auth.RoleReporter {
@@ -79,7 +106,7 @@ func (s *Service) UploadBefore(ctx context.Context, caller auth.User, in UploadI
 		return Attachment{}, ErrTooManyAttachments
 	}
 
-	verified, err := StreamValidateAndStore(ctx, s.fileStor, KindBefore, in.Reader, s.maxBytes, in.DeclaredSize)
+	verified, err := StreamValidateAndStoreMedia(ctx, s.fileStor, KindBefore, in.Reader, s.PolicyFor(KindBefore), in.DeclaredSize)
 	if err != nil {
 		return Attachment{}, err
 	}
@@ -135,7 +162,7 @@ func (s *Service) UploadAfter(ctx context.Context, caller auth.User, in UploadIn
 		return Attachment{}, ErrTooManyAttachments
 	}
 
-	verified, err := StreamValidateAndStore(ctx, s.fileStor, KindAfter, in.Reader, s.maxBytes, in.DeclaredSize)
+	verified, err := StreamValidateAndStoreMedia(ctx, s.fileStor, KindAfter, in.Reader, s.PolicyFor(KindAfter), in.DeclaredSize)
 	if err != nil {
 		return Attachment{}, err
 	}
@@ -173,9 +200,35 @@ func (s *Service) ListByReport(ctx context.Context, caller auth.User, reportID s
 	return s.store.ListByReport(ctx, rep.ID)
 }
 
-// Download retrieves and verifies the attachment binary for an authorized caller.
-// It verifies that the stored file's actual magic bytes, size, and SHA-256 digest match the recorded metadata.
+// Download retrieves and verifies the attachment binary for an authorized caller, fully buffered.
+// Prefer Open for streaming (videos); Download is kept for small-file callers.
 func (s *Service) Download(ctx context.Context, caller auth.User, reportID, attachmentID string) (Attachment, []byte, error) {
+	att, content, err := s.Open(ctx, caller, reportID, attachmentID)
+	if err != nil {
+		return Attachment{}, nil, err
+	}
+	defer content.Close()
+	data, err := io.ReadAll(content)
+	if err != nil {
+		return Attachment{}, nil, fmt.Errorf("%w: %v", ErrStorageFailure, err)
+	}
+	return att, data, nil
+}
+
+// ReadSeekCloser is the verified attachment content returned by Open.
+type ReadSeekCloser interface {
+	io.ReadSeeker
+	io.Closer
+}
+
+type nopSeekCloser struct{ *bytes.Reader }
+
+func (nopSeekCloser) Close() error { return nil }
+
+// Open authorizes caller, then verifies that the stored file's size, magic-byte MIME type, and SHA-256
+// match the recorded metadata before returning a seekable stream positioned at offset 0.
+// Seekable storage is hashed in a streaming pass so large videos are never fully buffered in RAM.
+func (s *Service) Open(ctx context.Context, caller auth.User, reportID, attachmentID string) (Attachment, ReadSeekCloser, error) {
 	rep, err := s.store.GetReportAccessInfo(ctx, reportID)
 	if err != nil {
 		return Attachment{}, nil, err
@@ -193,29 +246,53 @@ func (s *Service) Download(ctx context.Context, caller auth.User, reportID, atta
 	if err != nil {
 		return Attachment{}, nil, fmt.Errorf("%w: %v", ErrStorageFailure, err)
 	}
-	defer rc.Close()
 
-	data, err := io.ReadAll(io.LimitReader(rc, s.maxBytes+1))
-	if err != nil {
-		return Attachment{}, nil, fmt.Errorf("%w: %v", ErrStorageFailure, err)
-	}
-
-	// Verify stored file content matches recorded database metadata (size, magic bytes MIME, SHA-256)
-	if len(data) != att.SizeBytes {
-		return Attachment{}, nil, ErrMetadataMismatch
-	}
-	detectedMime, _, err := DetectImageMimeType(data)
-	if err != nil || detectedMime != att.MimeType {
-		return Attachment{}, nil, ErrMetadataMismatch
-	}
-	if len(att.SHA256) > 0 {
-		sum := sha256.Sum256(data)
-		if !bytes.Equal(sum[:], att.SHA256) {
-			return Attachment{}, nil, ErrMetadataMismatch
+	var content ReadSeekCloser
+	if rsc, ok := rc.(ReadSeekCloser); ok {
+		content = rsc
+	} else {
+		data, readErr := io.ReadAll(io.LimitReader(rc, int64(att.SizeBytes)+1))
+		_ = rc.Close()
+		if readErr != nil {
+			return Attachment{}, nil, fmt.Errorf("%w: %v", ErrStorageFailure, readErr)
 		}
+		content = nopSeekCloser{bytes.NewReader(data)}
 	}
 
-	return att, data, nil
+	if err := verifyStoredContent(content, att); err != nil {
+		_ = content.Close()
+		return Attachment{}, nil, err
+	}
+	return att, content, nil
+}
+
+func verifyStoredContent(content io.ReadSeeker, att Attachment) error {
+	header := make([]byte, magicSniffBytes)
+	n, err := io.ReadFull(content, header)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("%w: %v", ErrStorageFailure, err)
+	}
+	detectedMime, _, detErr := DetectMediaMimeType(header[:n])
+	if detErr != nil || detectedMime != att.MimeType {
+		return ErrMetadataMismatch
+	}
+
+	hasher := sha256.New()
+	_, _ = hasher.Write(header[:n])
+	rest, err := io.Copy(hasher, io.LimitReader(content, int64(att.SizeBytes)))
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrStorageFailure, err)
+	}
+	if int64(n)+rest != int64(att.SizeBytes) {
+		return ErrMetadataMismatch
+	}
+	if len(att.SHA256) > 0 && !bytes.Equal(hasher.Sum(nil), att.SHA256) {
+		return ErrMetadataMismatch
+	}
+	if _, err := content.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("%w: %v", ErrStorageFailure, err)
+	}
+	return nil
 }
 
 // Delete removes an attachment if caller is ADMIN or the owning REPORTER (for BEFORE attachments).
@@ -240,10 +317,13 @@ func (s *Service) Delete(ctx context.Context, caller auth.User, reportID, attach
 		return ErrForbiddenReportAccess
 	}
 
-	storageKey, err := s.store.DeleteByID(ctx, rep.ID, att.ID)
+	// A reporter may not remove the last BEFORE evidence (a report needs at least one photo or video).
+	keepOneBefore := caller.Role == auth.RoleReporter
+	storageKey, err := s.store.DeleteByID(ctx, rep.ID, att.ID, keepOneBefore)
 	if err != nil {
 		return err
 	}
+	// The DB row is gone; a failed file removal only leaves an unreferenced file, never a dangling row.
 	_ = s.fileStor.Delete(context.Background(), storageKey)
 	return nil
 }

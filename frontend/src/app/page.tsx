@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, AuthUser } from "@/lib/api";
+import { BrandLogoMark, CrimsonArcsBackdrop } from "@/components/campus-visuals";
 
 export default function HomePage() {
   const router = useRouter();
@@ -31,10 +32,10 @@ export default function HomePage() {
   }, []);
 
   const handleCreateReportClick = () => {
-    if (user?.role === "REPORTER") {
-      router.push("/reporter");
-    } else if (user?.role === "ADMIN") {
+    if (user?.role === "ADMIN") {
       router.push("/admin");
+    } else if (user?.role === "REPORTER") {
+      router.push("/reporter");
     } else {
       router.push("/login");
     }
@@ -53,196 +54,219 @@ export default function HomePage() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
+    <div className="flex min-h-screen flex-col bg-canvas text-ink">
       {/* Header Navigasi */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
+      <header className="sticky top-0 z-30 border-b border-line bg-canvas/95 backdrop-blur">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           <Link
             href="/"
-            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-900"
+            className="inline-flex min-h-[44px] items-center gap-2.5 rounded-xl px-1 text-base font-extrabold tracking-tight text-ink sm:text-lg"
           >
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-sm font-bold text-white">
-              iL
-            </span>
+            <BrandLogoMark size="md" />
             <span>iLapor Tel-U</span>
           </Link>
 
-          {user ? (
-            <div className="flex items-center gap-3">
-              <span className="hidden text-xs font-medium text-slate-600 sm:inline">
-                {user.full_name}
-              </span>
-              <Link
-                href={user.role === "ADMIN" ? "/admin" : "/reporter"}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800 sm:text-sm"
-              >
-                {user.role === "ADMIN" ? "Dashboard Admin" : "Dashboard Pelapor"}
-              </Link>
-              <button
-                type="button"
-                onClick={() => void handleLogout()}
-                disabled={loggingOut}
-                className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-100 disabled:opacity-50 sm:text-sm"
-              >
-                {loggingOut ? "Keluar..." : "Keluar"}
-              </button>
-            </div>
-          ) : (
-            <div className="flex items-center gap-3">
-              <Link
-                href="/login"
-                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 sm:text-sm"
-              >
-                Masuk
-              </Link>
-              <Link
-                href="/register"
-                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-slate-800 sm:text-sm"
-              >
-                Daftar Pelapor
-              </Link>
-            </div>
-          )}
+          <nav aria-label="Navigasi utama" className="flex items-center gap-2.5">
+            {user ? (
+              <>
+                <span className="hidden max-w-[160px] truncate text-xs font-semibold text-muted sm:inline">
+                  {user.full_name}
+                </span>
+                <Link
+                  href={user.role === "ADMIN" ? "/admin" : "/reporter"}
+                  className="inline-flex min-h-[44px] items-center rounded-xl bg-crimson px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-crimson-dark sm:text-sm"
+                >
+                  {user.role === "ADMIN" ? "Dashboard Admin" : "Dashboard Pelapor"}
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => void handleLogout()}
+                  disabled={loggingOut}
+                  className="inline-flex min-h-[44px] items-center rounded-xl border border-fieldline bg-white px-3.5 py-2 text-xs font-semibold text-ink transition-colors hover:bg-stonewarm disabled:opacity-50 sm:text-sm"
+                >
+                  {loggingOut ? "Keluar..." : "Keluar"}
+                </button>
+              </>
+            ) : (
+              <>
+                <Link
+                  href="/login"
+                  className="inline-flex min-h-[44px] items-center rounded-xl border border-fieldline bg-white px-4 py-2 text-xs font-bold text-ink transition-colors hover:bg-stonewarm sm:text-sm"
+                >
+                  Masuk
+                </Link>
+                <Link
+                  href="/register"
+                  className="inline-flex min-h-[44px] items-center rounded-xl bg-crimson px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-crimson-dark sm:text-sm"
+                >
+                  Daftar
+                </Link>
+              </>
+            )}
+          </nav>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1">
-        {/* Hero Section */}
-        <section className="mx-auto max-w-4xl px-4 pb-16 pt-16 text-center sm:px-6 sm:pb-20 sm:pt-24">
-          <h1 className="text-4xl font-extrabold tracking-tight text-slate-900 sm:text-5xl">
-            iLapor Tel-U
-          </h1>
-          <p className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-slate-600 sm:text-lg">
-            Temukan fasilitas kampus yang rusak? Laporkan melalui iLapor dengan mengisi informasi
-            kerusakan dan mengunggah foto. Pantau perkembangan laporanmu hingga selesai.
-          </p>
+      <main id="konten-utama" className="flex-1">
+        {/* Section 1: Hero Banner dengan satu tombol utama "Buat Laporan" berukuran besar */}
+        <section className="mx-auto max-w-6xl px-4 pb-8 pt-6 sm:px-6 sm:pb-12 sm:pt-9">
+          <div className="on-crimson relative overflow-hidden rounded-3xl border border-crimson-dark bg-crimson-dark shadow-sm">
+            <CrimsonArcsBackdrop />
 
-          <div className="mt-9 flex flex-wrap items-center justify-center gap-4">
-            <button
-              type="button"
-              onClick={handleCreateReportClick}
-              className="rounded-xl bg-slate-900 px-6 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800"
-            >
-              Buat Laporan
-            </button>
-            <Link
-              href="/login"
-              className="rounded-xl border border-slate-300 bg-white px-6 py-3 text-sm font-semibold text-slate-800 shadow-sm transition hover:bg-slate-100"
-            >
-              Masuk
-            </Link>
+            <div className="relative grid items-center gap-7 p-6 sm:p-9 md:grid-cols-12 lg:gap-10 lg:p-11">
+              <div className="md:col-span-7">
+                <h1 className="text-[clamp(1.85rem,3.8vw,2.9rem)] font-extrabold leading-[1.15] tracking-tight text-white">
+                  Laporkan Kerusakan Fasilitas Kampus dengan Cepat
+                </h1>
+                <p className="mt-3.5 max-w-xl text-sm leading-relaxed text-canvas sm:text-base">
+                  Temukan fasilitas kampus yang rusak? Laporkan melalui iLapor Tel-U dan pantau
+                  perkembangan perbaikannya hingga selesai.
+                </p>
+
+                <div className="mt-7">
+                  <button
+                    type="button"
+                    onClick={handleCreateReportClick}
+                    className="inline-flex min-h-[56px] w-full items-center justify-center gap-3 rounded-2xl bg-canvas px-8 py-4 text-base font-extrabold text-ink shadow-sm transition-colors hover:bg-cream active:bg-stonewarm sm:min-h-[60px] sm:w-auto sm:px-10 sm:text-lg"
+                  >
+                    <svg
+                      className="h-5 w-5 shrink-0 text-crimson sm:h-6 sm:w-6"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={2.2}
+                      aria-hidden="true"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M12 4.5v15m7.5-7.5h-15"
+                      />
+                    </svg>
+                    <span>Buat Laporan</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="md:col-span-5">
+                <div className="overflow-hidden rounded-2xl border-2 border-white/25 bg-cream shadow-sm">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src="/images/campus-hero.jpg"
+                    alt="Ilustrasi gedung perkuliahan dan halaman kampus Telkom University"
+                    width={1200}
+                    height={896}
+                    fetchPriority="high"
+                    className="aspect-[4/3] w-full object-cover"
+                  />
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
-        {/* Cara Membuat Laporan Section */}
-        <section className="border-t border-slate-200 bg-white py-16 sm:py-20">
-          <div className="mx-auto max-w-6xl px-4 sm:px-6">
-            <div className="mx-auto max-w-2xl text-center">
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">
-                Bagaimana Cara Membuat Laporan?
-              </h2>
-            </div>
+        {/* Section 2: Bagaimana Cara Membuat Laporan? */}
+        <section className="mx-auto max-w-6xl px-4 pb-14 pt-2 sm:px-6 sm:pb-20 sm:pt-4">
+          <div className="rounded-3xl border border-crimson/25 bg-blush p-6 sm:p-8 lg:p-10">
+            <h2 className="text-[clamp(1.3rem,2.5vw,1.75rem)] font-extrabold tracking-tight text-ink">
+              Bagaimana Cara Membuat Laporan?
+            </h2>
 
-            <div className="mt-12 grid gap-8 sm:grid-cols-3">
-              {/* Langkah 1 */}
-              <div className="flex flex-col rounded-2xl border border-slate-200 bg-slate-50/60 p-6">
-                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-900 text-white shadow-sm">
-                  <svg
-                    className="h-6 w-6"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={1.8}
-                    aria-hidden="true"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z"
-                    />
-                  </svg>
+            <ol className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-3 lg:gap-6">
+              <li className="flex flex-col rounded-2xl border border-crimson/15 bg-white p-5">
+                <div className="flex items-center gap-3">
+                  <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-crimson text-white">
+                    <svg
+                      className="h-5 w-5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z"
+                      />
+                    </svg>
+                  </span>
+                  <span className="text-xs font-extrabold text-crimson-dark">Langkah 1</span>
                 </div>
-                <span className="mt-5 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Langkah 1
-                </span>
-                <h3 className="mt-1 text-lg font-bold text-slate-900">Masuk ke iLapor</h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                  Daftar akun jika belum memiliki akun, kemudian masuk menggunakan email dan
-                  password.
+                <h3 className="mt-4 text-base font-extrabold text-ink">Masuk ke iLapor</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-muted">
+                  Daftar jika belum punya akun, lalu masuk menggunakan email dan password.
                 </p>
-              </div>
+              </li>
 
-              {/* Langkah 2 */}
-              <div className="flex flex-col rounded-2xl border border-slate-200 bg-slate-50/60 p-6">
-                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-900 text-white shadow-sm">
-                  <svg
-                    className="h-6 w-6"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={1.8}
-                    aria-hidden="true"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M6.827 6.175A2.31 2.31 0 0 1 5.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 0 0-1.134-.175 2.31 2.31 0 0 1-1.64-1.055l-.822-1.316a2.192 2.192 0 0 0-1.736-1.039 48.774 48.774 0 0 0-5.232 0 2.192 2.192 0 0 0-1.736 1.039l-.821 1.316Z"
-                    />
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M16.5 12.75a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0ZM18.75 10.5h.008v.008h-.008V10.5Z"
-                    />
-                  </svg>
+              <li className="flex flex-col rounded-2xl border border-crimson/15 bg-white p-5">
+                <div className="flex items-center gap-3">
+                  <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-crimson text-white">
+                    <svg
+                      className="h-5 w-5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M6.827 6.175A2.31 2.31 0 0 1 5.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 0 0-1.134-.175 2.31 2.31 0 0 1-1.64-1.055l-.822-1.316a2.192 2.192 0 0 0-1.736-1.039 48.774 48.774 0 0 0-5.232 0 2.192 2.192 0 0 0-1.736 1.039l-.821 1.316Z"
+                      />
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M16.5 12.75a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Z"
+                      />
+                    </svg>
+                  </span>
+                  <span className="text-xs font-extrabold text-crimson-dark">Langkah 2</span>
                 </div>
-                <span className="mt-5 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Langkah 2
-                </span>
-                <h3 className="mt-1 text-lg font-bold text-slate-900">Buat laporan kerusakan</h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                  Isi informasi fasilitas yang rusak, pilih lokasi atau kategori, lalu unggah foto
-                  sebagai bukti.
+                <h3 className="mt-4 text-base font-extrabold text-ink">
+                  Buat laporan kerusakan
+                </h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-muted">
+                  Pilih area kerusakan, isi keterangan singkat, lalu unggah bukti foto atau video.
                 </p>
-              </div>
+              </li>
 
-              {/* Langkah 3 */}
-              <div className="flex flex-col rounded-2xl border border-slate-200 bg-slate-50/60 p-6">
-                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-slate-900 text-white shadow-sm">
-                  <svg
-                    className="h-6 w-6"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                    stroke="currentColor"
-                    strokeWidth={1.8}
-                    aria-hidden="true"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
-                    />
-                  </svg>
+              <li className="flex flex-col rounded-2xl border border-crimson/15 bg-white p-5 sm:col-span-2 lg:col-span-1">
+                <div className="flex items-center gap-3">
+                  <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-crimson text-white">
+                    <svg
+                      className="h-5 w-5"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={2}
+                      aria-hidden="true"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M9 12.75 11.25 15 15 9.75M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"
+                      />
+                    </svg>
+                  </span>
+                  <span className="text-xs font-extrabold text-crimson-dark">Langkah 3</span>
                 </div>
-                <span className="mt-5 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                  Langkah 3
-                </span>
-                <h3 className="mt-1 text-lg font-bold text-slate-900">
+                <h3 className="mt-4 text-base font-extrabold text-ink">
                   Pantau perkembangan laporan
                 </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                  Lihat status laporan melalui dashboard dan pantau perkembangannya hingga selesai.
+                <p className="mt-1.5 text-sm leading-relaxed text-muted">
+                  Cek progres penanganan teknisi di dashboard hingga perbaikan selesai.
                 </p>
-              </div>
-            </div>
+              </li>
+            </ol>
           </div>
         </section>
       </main>
 
-      {/* Footer Minimalis */}
-      <footer className="border-t border-slate-200 bg-slate-50 py-6">
-        <div className="mx-auto max-w-6xl px-4 text-center text-xs text-slate-500 sm:px-6">
-          iLapor Tel-U — Layanan Pelaporan Kerusakan Fasilitas Kampus
+      <footer className="border-t border-line bg-stonewarm/50 py-5">
+        <div className="mx-auto max-w-6xl px-4 text-center text-xs font-medium text-muted sm:px-6">
+          iLapor Tel-U · Layanan Pelaporan Kerusakan Fasilitas Kampus
         </div>
       </footer>
     </div>

@@ -82,9 +82,9 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request, kind stri
 		return
 	}
 
-	// Enforce hard request body limit (maxFiles * maxBytes + multipart overhead) so manipulated
-	// Content-Length headers cannot flood memory or disk.
-	maxRequestBytes := int64(h.svc.MaxFiles())*h.svc.MaxBytes() + multipartOverheadBytes
+	// Enforce hard request body limit (maxFiles * largest per-file limit for kind + multipart overhead) so
+	// manipulated Content-Length headers cannot flood memory or disk.
+	maxRequestBytes := int64(h.svc.MaxFiles())*h.svc.PolicyFor(kind).LargestMaxBytes() + multipartOverheadBytes
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 
 	mr, err := r.MultipartReader()
@@ -122,7 +122,7 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request, kind stri
 		}
 
 		formName := part.FormName()
-		if formName != "file" && formName != "photo" && formName != "photos" {
+		if !IsEvidenceFormField(formName) {
 			_ = part.Close()
 			continue
 		}
@@ -157,7 +157,7 @@ func (h *Handler) handleUpload(w http.ResponseWriter, r *http.Request, kind stri
 	}
 
 	if !foundFilePart || len(uploaded) == 0 {
-		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "File foto wajib disertakan pada field 'file' atau 'photos'.", []httpx.FieldError{
+		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "File bukti wajib disertakan pada field 'photos' atau 'videos'.", []httpx.FieldError{
 			{Field: "file", Message: "file wajib diunggah"},
 		})
 		return
@@ -202,20 +202,20 @@ func (h *Handler) handleDownload(w http.ResponseWriter, r *http.Request) {
 	reportID := strings.TrimSpace(r.PathValue("id"))
 	attachmentID := strings.TrimSpace(r.PathValue("attachmentId"))
 
-	att, data, err := h.svc.Download(r.Context(), caller, reportID, attachmentID)
+	att, content, err := h.svc.Open(r.Context(), caller, reportID, attachmentID)
 	if err != nil {
 		h.writeAttachmentError(w, r, "download attachment failed", err)
 		return
 	}
+	defer content.Close()
 
 	safeName := SafeDownloadFilename(att.ID, att.MimeType)
 	w.Header().Set("Content-Type", att.MimeType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", safeName))
-	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	// ServeContent handles Range requests, which browsers need to seek and play videos.
+	http.ServeContent(w, r, safeName, att.CreatedAt, content)
 }
 
 func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
@@ -238,17 +238,15 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) writeAttachmentError(w http.ResponseWriter, r *http.Request, logMsg string, err error) {
+	if status, code, msg, ok := MapUploadError(err, h.svc.MaxBytes(), h.svc.VideoMaxBytes()); ok {
+		httpx.WriteError(w, r, status, code, msg, nil)
+		return
+	}
 	switch {
-	case errors.Is(err, ErrEmptyFile):
-		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_FILE", "File yang diunggah kosong.", nil)
-	case errors.Is(err, ErrUnsupportedFileType):
-		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_FILE", "Format file tidak didukung. Gunakan JPEG, PNG, atau WebP.", nil)
-	case errors.Is(err, ErrFileTooLarge):
-		httpx.WriteError(w, r, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Ukuran file melebihi batas maksimum.", nil)
 	case errors.Is(err, ErrTooManyAttachments):
-		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Jumlah foto untuk laporan ini telah mencapai batas maksimum.", nil)
-	case errors.Is(err, ErrMetadataMismatch):
-		httpx.WriteError(w, r, http.StatusBadRequest, "INVALID_FILE", "Metadata file tidak sesuai dengan isi file sebenarnya.", nil)
+		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Jumlah bukti foto/video untuk laporan ini telah mencapai batas maksimum.", nil)
+	case errors.Is(err, ErrLastEvidence):
+		httpx.WriteError(w, r, http.StatusConflict, "LAST_EVIDENCE", "Laporan wajib memiliki minimal satu bukti foto atau video.", nil)
 	case errors.Is(err, ErrForbiddenReportAccess):
 		httpx.WriteError(w, r, http.StatusForbidden, "FORBIDDEN", "Anda tidak memiliki akses terhadap lampiran laporan ini.", nil)
 	case errors.Is(err, ErrReportNotFound), errors.Is(err, ErrAttachmentNotFound):
@@ -258,8 +256,47 @@ func (h *Handler) writeAttachmentError(w http.ResponseWriter, r *http.Request, l
 			slog.String("request_id", httpx.RequestID(r.Context())),
 			slog.String("error", err.Error()),
 		)
-		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Gagal memproses lampiran foto.", nil)
+		httpx.WriteError(w, r, http.StatusInternalServerError, "INTERNAL_ERROR", "Gagal memproses lampiran.", nil)
 	}
+}
+
+// IsEvidenceFormField reports whether a multipart field name carries a photo or video evidence file.
+func IsEvidenceFormField(name string) bool {
+	switch name {
+	case "file", "photo", "photos", "video", "videos":
+		return true
+	}
+	return false
+}
+
+// MapUploadError converts file validation errors into an HTTP status, error code, and user-facing message.
+// It is shared by the attachment and report handlers so both endpoints answer identically.
+func MapUploadError(err error, imageMaxBytes, videoMaxBytes int64) (int, string, string, bool) {
+	switch {
+	case errors.Is(err, ErrEmptyFile):
+		return http.StatusBadRequest, "INVALID_FILE", "File yang diunggah kosong.", true
+	case errors.Is(err, ErrVideoNotAllowed):
+		return http.StatusBadRequest, "INVALID_FILE", "Bukti hasil perbaikan hanya boleh berupa foto (JPEG, PNG, atau WebP).", true
+	case errors.Is(err, ErrUnsupportedFileType):
+		return http.StatusBadRequest, "INVALID_FILE", "Format file tidak didukung. Foto: JPEG, PNG, WebP. Video: MP4, WebM.", true
+	case errors.Is(err, ErrVideoTooLarge):
+		return http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", fmt.Sprintf("Ukuran video melebihi batas %s.", formatMB(videoMaxBytes)), true
+	case errors.Is(err, ErrImageTooLarge):
+		return http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", fmt.Sprintf("Ukuran foto melebihi batas %s.", formatMB(imageMaxBytes)), true
+	case errors.Is(err, ErrFileTooLarge):
+		return http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "Ukuran file melebihi batas maksimum.", true
+	case errors.Is(err, ErrMetadataMismatch):
+		return http.StatusBadRequest, "INVALID_FILE", "Metadata file tidak sesuai dengan isi file sebenarnya.", true
+	}
+	return 0, "", "", false
+}
+
+func formatMB(n int64) string {
+	const mb = 1024 * 1024
+	if n%mb == 0 {
+		return strconv.FormatInt(n/mb, 10) + " MB"
+	}
+	return strconv.FormatFloat(float64(n)/mb, 'f', 1, 64) + " MB"
 }
 
 // extractRawFilename reads the raw filename parameter from Content-Disposition before Go's Part.FileName()

@@ -35,6 +35,19 @@ import (
 var (
 	validJPEGBytes = []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0xFF, 0xD9}
 	validPNGBytes  = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R', 0x00}
+	validMP4Bytes  = []byte{
+		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
+		0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'm', 'p', '4', '2',
+		0x00, 0x00, 0x00, 0x10, 'm', 'd', 'a', 't', 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+	}
+	validWebMBytes = []byte{
+		0x1A, 0x45, 0xDF, 0xA3, 0x93,
+		0x42, 0x86, 0x81, 0x01,
+		0x42, 0xF7, 0x81, 0x01,
+		0x42, 0xF2, 0x81, 0x04,
+		0x42, 0x82, 0x84, 'w', 'e', 'b', 'm',
+		0x18, 0x53, 0x80, 0x67, 0x84, 0xEC, 0x82, 0x00, 0x00,
+	}
 )
 
 // TestCanTransitionTableDriven verifies every permitted and forbidden state transition in the Report state machine.
@@ -886,7 +899,7 @@ func runReportTestSuite(
 	var logBuf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
 	authSvc := auth.NewService(authStore, clock.RealClock{}, 2*time.Hour)
-	repSvc := NewService(repStore, localStore, clock.RealClock{}, DefaultSLAPolicy(), 2048, 3)
+	repSvc := NewService(repStore, localStore, clock.RealClock{}, DefaultSLAPolicy(), 2048, 3).WithVideoMaxBytes(6144)
 	repHandler := NewHandler(repSvc, authSvc, logger)
 
 	mux := http.NewServeMux()
@@ -1014,6 +1027,29 @@ func runReportTestSuite(
 			t.Fatalf("invalid category on create status = %d, want 400 (body=%s)", recInvalidCat.Code, recInvalidCat.Body.String())
 		}
 
+		// Missing both photo and video evidence -> 400 VALIDATION_ERROR
+		recNoEvidenceJSON := doJSON(http.MethodPost, "/api/v1/reports", map[string]any{
+			"description":   "Lampu ruang kuliah berkedip terus sejak pagi hari.",
+			"location_note": "Gedung B Ruang 103",
+		}, rep1Cookie)
+		if recNoEvidenceJSON.Code != http.StatusBadRequest {
+			t.Fatalf("report without evidence (JSON) status = %d, want 400 (body=%s)", recNoEvidenceJSON.Code, recNoEvidenceJSON.Body.String())
+		}
+		noEvidenceMultiReq := buildReportMultipartRequest(
+			t,
+			map[string]string{
+				"description":   "Lampu ruang kuliah berkedip terus sejak pagi hari.",
+				"location_note": "Gedung B Ruang 103",
+			},
+			nil,
+			rep1Cookie,
+		)
+		noEvidenceMultiRec := httptest.NewRecorder()
+		server.ServeHTTP(noEvidenceMultiRec, noEvidenceMultiReq)
+		if noEvidenceMultiRec.Code != http.StatusBadRequest {
+			t.Fatalf("report without evidence (multipart) status = %d, want 400", noEvidenceMultiRec.Code)
+		}
+
 		// Exceeding max BEFORE attachments (4 photos > maxFiles=3) -> 400 VALIDATION_ERROR
 		fourPhotosReq := buildReportMultipartRequest(
 			t,
@@ -1094,19 +1130,37 @@ func runReportTestSuite(
 		}
 	})
 
-	// 3. Reporter 2 creates their own report; verify reporter isolation on List and GetByID
+	// 3. Reporter 2 creates their own report (with MP4 video only); verify reporter isolation & mixed photo+video
 	t.Run("3_reporter_isolation_on_list_and_detail", func(t *testing.T) {
-		rec2 := doJSON(http.MethodPost, "/api/v1/reports", map[string]any{
-			"description":   "Jalan aspal depan gedung rektorat berlubang cukup dalam.",
-			"location_note": "Jalan Utama Kampus dekat Gerbang Utara",
-		}, rep2Cookie)
+		// Video-only report (3000 B > photo max 2048 B, <= video max 6144 B)
+		videoPayload := append([]byte{}, validMP4Bytes...)
+		videoPayload = append(videoPayload, bytes.Repeat([]byte{0x11}, 3000)...)
+		req2 := buildReportMultipartRequest(
+			t,
+			map[string]string{
+				"description":   "Jalan aspal depan gedung rektorat berlubang cukup dalam.",
+				"location_note": "Jalan Utama Kampus dekat Gerbang Utara",
+			},
+			[]struct {
+				name, mime string
+				data       []byte
+			}{
+				{name: "jalan_berlubang.mp4", mime: "video/mp4", data: videoPayload},
+			},
+			rep2Cookie,
+		)
+		rec2 := httptest.NewRecorder()
+		server.ServeHTTP(rec2, req2)
 		if rec2.Code != http.StatusCreated {
-			t.Fatalf("rep2 create status = %d, want 201 (body=%s)", rec2.Code, rec2.Body.String())
+			t.Fatalf("rep2 video-only create status = %d, want 201 (body=%s)", rec2.Code, rec2.Body.String())
 		}
 		var resp2 struct {
 			Data Report `json:"data"`
 		}
 		_ = json.Unmarshal(rec2.Body.Bytes(), &resp2)
+		if len(resp2.Data.Attachments) != 1 || resp2.Data.Attachments[0].MimeType != attachment.MimeMP4 {
+			t.Fatalf("expected 1 video/mp4 attachment on rep2 report, got %+v", resp2.Data.Attachments)
+		}
 		report2ID = resp2.Data.ID
 
 		// Reporter 1 lists reports -> sees ONLY report1ID
@@ -1509,6 +1563,12 @@ func TestReportPostgresIntegration(t *testing.T) {
 		rep, err := svc.Create(ctx, reporter, CreateReportInput{
 			Description:  "AC ruang kuliah 204 mengeluarkan suara keras dan tidak dingin.",
 			LocationNote: &locNote,
+			Photos: []IncomingAttachment{
+				{
+					OriginalFilename: "ac_204.jpg",
+					Reader:           bytes.NewReader(validJPEGBytes),
+				},
+			},
 		})
 		if err != nil {
 			t.Fatalf("create report for concurrent claim: %v", err)

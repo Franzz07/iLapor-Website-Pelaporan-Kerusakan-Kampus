@@ -12,7 +12,7 @@ import (
 	"ilapor/backend/internal/storage"
 )
 
-// IncomingAttachment describes a BEFORE photo file stream submitted during report creation.
+// IncomingAttachment describes a BEFORE photo or video file stream submitted during report creation.
 type IncomingAttachment struct {
 	OriginalFilename string
 	Reader           io.Reader
@@ -30,7 +30,8 @@ type CreateReportInput struct {
 	Latitude     *float64
 	Longitude    *float64
 	GPSAccuracyM *float32
-	Photos       []IncomingAttachment
+	// Photos holds every BEFORE evidence file (photos and videos); at least one is required.
+	Photos []IncomingAttachment
 }
 
 // LocationPatchInput defines the parameters for updating a report's location while in SUBMITTED or NEEDS_REVIEW.
@@ -62,12 +63,13 @@ type AIClassificationInput struct {
 // Service implements business rules, authorization, state machine transitions, and file storage compensation
 // for the Report module.
 type Service struct {
-	store          Store
-	fileStor       storage.Storage
-	clk            clock.Clock
-	slaPolicy      SLAPolicy
-	uploadMaxBytes int64
-	uploadMaxFiles int
+	store               Store
+	fileStor            storage.Storage
+	clk                 clock.Clock
+	slaPolicy           SLAPolicy
+	uploadMaxBytes      int64
+	uploadVideoMaxBytes int64
+	uploadMaxFiles      int
 }
 
 // NewService constructs a Report service.
@@ -86,15 +88,38 @@ func NewService(
 		uploadMaxBytes = 5 * 1024 * 1024
 	}
 	if uploadMaxFiles <= 0 {
-		uploadMaxFiles = 3
+		uploadMaxFiles = 5
 	}
 	return &Service{
-		store:          store,
-		fileStor:       fileStor,
-		clk:            clk,
-		slaPolicy:      slaPolicy.withDefaults(),
-		uploadMaxBytes: uploadMaxBytes,
-		uploadMaxFiles: uploadMaxFiles,
+		store:               store,
+		fileStor:            fileStor,
+		clk:                 clk,
+		slaPolicy:           slaPolicy.withDefaults(),
+		uploadMaxBytes:      uploadMaxBytes,
+		uploadVideoMaxBytes: attachment.DefaultVideoMaxBytes,
+		uploadMaxFiles:      uploadMaxFiles,
+	}
+}
+
+// WithVideoMaxBytes sets the per-video size limit for BEFORE evidence (ignored when <= 0) and returns s.
+func (s *Service) WithVideoMaxBytes(n int64) *Service {
+	if n > 0 {
+		s.uploadVideoMaxBytes = n
+	}
+	return s
+}
+
+// UploadVideoMaxBytes returns the configured per-video upload size limit in bytes.
+func (s *Service) UploadVideoMaxBytes() int64 {
+	return s.uploadVideoMaxBytes
+}
+
+// EvidencePolicy returns the media policy for BEFORE evidence submitted with a new report.
+func (s *Service) EvidencePolicy() attachment.MediaPolicy {
+	return attachment.MediaPolicy{
+		ImageMaxBytes: s.uploadMaxBytes,
+		VideoMaxBytes: s.uploadVideoMaxBytes,
+		AllowVideo:    true,
 	}
 }
 
@@ -184,6 +209,12 @@ func (s *Service) Create(ctx context.Context, caller auth.User, in CreateReportI
 	if len(in.Photos) > s.uploadMaxFiles {
 		return Report{}, attachment.ErrTooManyAttachments
 	}
+	if len(in.Photos) == 0 {
+		errs = append(errs, httpx.FieldError{
+			Field:   "evidence",
+			Message: "minimal satu bukti foto atau video wajib dilampirkan",
+		})
+	}
 	if len(errs) > 0 {
 		return Report{}, &ValidationError{Fields: errs}
 	}
@@ -198,12 +229,12 @@ func (s *Service) Create(ctx context.Context, caller auth.User, in CreateReportI
 	attRecords := make([]attachment.CreateRecord, 0, len(in.Photos))
 	callerID := caller.ID
 	for _, photo := range in.Photos {
-		verified, upErr := attachment.StreamValidateAndStore(
+		verified, upErr := attachment.StreamValidateAndStoreMedia(
 			ctx,
 			s.fileStor,
 			attachment.KindBefore,
 			photo.Reader,
-			s.uploadMaxBytes,
+			s.EvidencePolicy(),
 			photo.DeclaredSize,
 		)
 		if upErr != nil {

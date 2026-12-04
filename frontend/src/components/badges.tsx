@@ -4,7 +4,7 @@ import React from "react";
 import { AIStatus, LocationCategory, ReportStatus } from "@/lib/api";
 
 export function formatJakartaDate(iso?: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return "-";
   try {
     return new Intl.DateTimeFormat("id-ID", {
       dateStyle: "medium",
@@ -17,20 +17,20 @@ export function formatJakartaDate(iso?: string | null): string {
 }
 
 export function formatCategoryLabel(category?: LocationCategory | string | null): string {
-  if (!category) return "Belum Diklasifikasi";
-  if (category === "CLASSROOM") return "Fasilitas Ruang Kelas";
+  if (!category) return "Menunggu Kategori";
+  if (category === "CLASSROOM") return "Ruang Kelas";
   if (category === "PUBLIC_INFRASTRUCTURE") return "Infrastruktur Umum";
   return category;
 }
 
 export function formatStatusLabel(status?: ReportStatus | string | null): string {
-  if (!status) return "—";
+  if (!status) return "-";
   const labels: Record<string, string> = {
     SUBMITTED: "Terkirim",
     NEEDS_REVIEW: "Perlu Ditinjau",
     DISPATCHED: "Menunggu Teknisi",
     ASSIGNED: "Ditugaskan",
-    IN_PROGRESS: "Sedang Dikerjakan",
+    IN_PROGRESS: "Dikerjakan",
     COMPLETED: "Selesai",
     REJECTED: "Ditolak",
   };
@@ -52,64 +52,91 @@ export function formatActorLabel(actorType?: string | null): string {
 export function formatAttachmentKindLabel(kind?: string | null): string {
   if (kind === "BEFORE") return "Kondisi Awal";
   if (kind === "AFTER") return "Hasil Perbaikan";
-  return kind || "Foto";
+  return kind || "Bukti";
+}
+
+export function isVideoMimeType(mimeType?: string | null): boolean {
+  return Boolean(mimeType && mimeType.toLowerCase().startsWith("video/"));
+}
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
+  const mb = 1024 * 1024;
+  if (bytes >= mb) {
+    return `${(bytes / mb).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 export function StatusBadge({ status }: { status: ReportStatus }) {
-  const styles: Record<ReportStatus, { label: string; cls: string }> = {
+  const styles: Record<ReportStatus, { label: string; cls: string; mark: string }> = {
     SUBMITTED: {
       label: "Terkirim",
-      cls: "bg-slate-100 text-slate-800 border-slate-300",
+      cls: "bg-[#F5F2EE] text-[#292524] border-[#ACA399]",
+      mark: "○",
     },
     NEEDS_REVIEW: {
       label: "Perlu Ditinjau",
-      cls: "bg-amber-100 text-amber-900 border-amber-300",
+      cls: "bg-[#FEF3C7] text-[#78350F] border-[#D97706]",
+      mark: "!",
     },
     DISPATCHED: {
       label: "Menunggu Teknisi",
-      cls: "bg-blue-100 text-blue-800 border-blue-300",
+      cls: "bg-[#DBEAFE] text-[#1E3A8A] border-[#3B82F6]",
+      mark: "◌",
     },
     ASSIGNED: {
       label: "Ditugaskan",
-      cls: "bg-indigo-100 text-indigo-800 border-indigo-300",
+      cls: "bg-[#E0E7FF] text-[#312E81] border-[#6366F1]",
+      mark: "◐",
     },
     IN_PROGRESS: {
-      label: "Sedang Dikerjakan",
-      cls: "bg-purple-100 text-purple-800 border-purple-300",
+      label: "Dikerjakan",
+      cls: "bg-[#F3E8FF] text-[#581C87] border-[#9333EA]",
+      mark: "◑",
     },
     COMPLETED: {
       label: "Selesai",
-      cls: "bg-emerald-100 text-emerald-800 border-emerald-300",
+      cls: "bg-[#D1FAE5] text-[#065F46] border-[#10B981]",
+      mark: "✓",
     },
     REJECTED: {
       label: "Ditolak",
-      cls: "bg-red-100 text-red-800 border-red-300",
+      cls: "bg-blush text-crimson-dark border-crimson",
+      mark: "✕",
     },
   };
   const info = styles[status] || {
     label: formatStatusLabel(status),
-    cls: "bg-slate-100 text-slate-700 border-slate-200",
+    cls: "bg-[#F5F2EE] text-[#292524] border-[#ACA399]",
+    mark: "○",
   };
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold ${info.cls}`}
+      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-semibold ${info.cls}`}
     >
-      {info.label}
+      <span aria-hidden="true" className="text-[10px] font-bold">
+        {info.mark}
+      </span>
+      <span>{info.label}</span>
     </span>
   );
 }
 
 export function AIStatusBadge({ status }: { status: AIStatus }) {
   const styles: Record<AIStatus, { label: string; cls: string }> = {
-    PENDING: { label: "Menunggu Klasifikasi", cls: "bg-slate-100 text-slate-700" },
-    PROCESSING: { label: "Sedang Diklasifikasi", cls: "bg-sky-100 text-sky-800" },
-    COMPLETED: { label: "Terklasifikasi", cls: "bg-teal-100 text-teal-800" },
-    FAILED: { label: "Tinjauan Manual", cls: "bg-rose-100 text-rose-800" },
-    SKIPPED: { label: "Klasifikasi Manual", cls: "bg-zinc-100 text-zinc-700" },
+    PENDING: { label: "Antrean Klasifikasi", cls: "bg-[#F5F2EE] text-[#44403C] border-[#ACA399]" },
+    PROCESSING: { label: "Sedang Diklasifikasi", cls: "bg-[#DBEAFE] text-[#1E3A8A] border-[#60A5FA]" },
+    COMPLETED: { label: "Terklasifikasi", cls: "bg-[#D1FAE5] text-[#065F46] border-[#34D399]" },
+    FAILED: { label: "Tinjauan Admin", cls: "bg-[#FEF3C7] text-[#78350F] border-[#F59E0B]" },
+    SKIPPED: { label: "Klasifikasi Admin", cls: "bg-[#F5F2EE] text-[#292524] border-[#ACA399]" },
   };
-  const info = styles[status] || { label: status, cls: "bg-slate-100 text-slate-700" };
+  const info = styles[status] || {
+    label: status,
+    cls: "bg-[#F5F2EE] text-[#292524] border-[#ACA399]",
+  };
   return (
-    <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-medium ${info.cls}`}>
+    <span className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-xs font-medium ${info.cls}`}>
       {info.label}
     </span>
   );
@@ -118,21 +145,21 @@ export function AIStatusBadge({ status }: { status: AIStatus }) {
 export function CategoryBadge({ category }: { category: LocationCategory | null }) {
   if (!category) {
     return (
-      <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-800">
-        Belum Diklasifikasi
+      <span className="inline-flex items-center rounded-lg border border-[#D97706] bg-[#FEF3C7] px-2 py-0.5 text-xs font-medium text-[#78350F]">
+        Menunggu Kategori
       </span>
     );
   }
   const isClassroom = category === "CLASSROOM";
   return (
     <span
-      className={`inline-flex items-center rounded-md border px-2.5 py-0.5 text-xs font-medium ${
+      className={`inline-flex items-center rounded-lg border px-2 py-0.5 text-xs font-medium ${
         isClassroom
-          ? "border-cyan-200 bg-cyan-50 text-cyan-900"
-          : "border-orange-200 bg-orange-50 text-orange-900"
+          ? "border-crimson/40 bg-blush text-crimson-dark"
+          : "border-[#8C827A] bg-stonewarm text-ink"
       }`}
     >
-      {isClassroom ? "Fasilitas Ruang Kelas" : "Infrastruktur Umum"}
+      {isClassroom ? "Ruang Kelas" : "Infrastruktur Umum"}
     </span>
   );
 }
@@ -146,34 +173,34 @@ export function PriorityBadge({
 }) {
   if (score === null || score === undefined) {
     return (
-      <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-600">
-        Prioritas: —
+      <span className="inline-flex items-center rounded-lg border border-[#ACA399] bg-[#F5F2EE] px-2 py-0.5 text-xs font-medium text-[#44403C]">
+        Prioritas: Menunggu
       </span>
     );
   }
   const styles: Record<number, string> = {
-    5: "bg-red-600 text-white border-red-700",
-    4: "bg-orange-100 text-orange-900 border-orange-300",
-    3: "bg-amber-100 text-amber-900 border-amber-300",
-    2: "bg-blue-100 text-blue-900 border-blue-300",
-    1: "bg-slate-100 text-slate-800 border-slate-300",
+    5: "bg-crimson text-white border-crimson-deep",
+    4: "bg-[#FFEDD5] text-[#7C2D12] border-[#EA580C]",
+    3: "bg-[#FEF3C7] text-[#78350F] border-[#D97706]",
+    2: "bg-[#DBEAFE] text-[#1E3A8A] border-[#3B82F6]",
+    1: "bg-[#F5F2EE] text-[#292524] border-[#8C827A]",
   };
   const labels: Record<number, string> = {
-    5: "Prioritas Kritis",
-    4: "Prioritas Tinggi",
-    3: "Prioritas Sedang",
-    2: "Prioritas Rendah",
-    1: "Prioritas Sangat Rendah",
+    5: "Kritis",
+    4: "Tinggi",
+    3: "Sedang",
+    2: "Rendah",
+    1: "Sangat Rendah",
   };
   const sourceLabel = source === "ADMIN" ? "Admin" : source === "AI" ? "Otomatis" : null;
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-0.5 text-xs font-semibold ${
+      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-semibold ${
         styles[score] || styles[3]
       }`}
     >
-      <span>{labels[score] || `Prioritas ${score}`}</span>
-      {sourceLabel && <span className="opacity-80">· {sourceLabel}</span>}
+      <span>{labels[score] || `P${score}`}</span>
+      {sourceLabel && <span className="opacity-85">· {sourceLabel}</span>}
     </span>
   );
 }

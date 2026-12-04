@@ -12,31 +12,48 @@ import {
   StatusHistoryEntry,
 } from "@/lib/api";
 import {
+  ALLOWED_PHOTO_MIMES,
+  ALLOWED_VIDEO_MIMES,
   createReportSubmitter,
   GeoCaptureResult,
+  MAX_EVIDENCE_FILES,
+  MAX_PHOTO_BYTES,
+  MAX_VIDEO_BYTES,
   ReportSubmitStage,
 } from "@/lib/geolocation";
 import { TopNavbar } from "@/components/navbar";
+import { CampusHeaderSilhouette } from "@/components/campus-visuals";
 import {
   AIStatusBadge,
   CategoryBadge,
   formatActorLabel,
   formatAttachmentKindLabel,
+  formatFileSize,
   formatJakartaDate,
   formatStatusLabel,
+  isVideoMimeType,
   PriorityBadge,
   StatusBadge,
 } from "@/components/badges";
 
-interface PhotoPreview {
+interface MediaPreview {
   file: File;
   previewUrl: string;
+}
+
+function categoryThumbnail(cat?: LocationCategory | null): string {
+  return cat === "PUBLIC_INFRASTRUCTURE"
+    ? "/images/category-infrastructure.jpg"
+    : "/images/category-classroom.jpg";
 }
 
 export default function ReporterDashboardPage() {
   const router = useRouter();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+
+  // Mobile-first view switcher so phone users see only the form during reporting
+  const [mobileSection, setMobileSection] = useState<"form" | "list">("form");
 
   // Reports list & pagination
   const [reports, setReports] = useState<ReportItem[]>([]);
@@ -54,13 +71,15 @@ export default function ReporterDashboardPage() {
   const [categoryHint, setCategoryHint] = useState<LocationCategory>("CLASSROOM");
   const [description, setDescription] = useState("");
   const [locationNote, setLocationNote] = useState("");
-  const [photos, setPhotos] = useState<PhotoPreview[]>([]);
+  const [photos, setPhotos] = useState<MediaPreview[]>([]);
+  const [videos, setVideos] = useState<MediaPreview[]>([]);
   const [submitStage, setSubmitStage] = useState<ReportSubmitStage>("idle");
   const [gpsFailure, setGpsFailure] = useState<Extract<GeoCaptureResult, { ok: false }> | null>(
     null
   );
   const submitterRef = useRef(createReportSubmitter());
   const locationNoteRef = useRef<HTMLInputElement | null>(null);
+  const activeUrlsRef = useRef<Set<string>>(new Set());
 
   // Global notifications & messages
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -69,6 +88,23 @@ export default function ReporterDashboardPage() {
     withoutGps: boolean;
   } | null>(null);
   const [activeTab, setActiveTab] = useState<"reports" | "notifications">("reports");
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const cat = new URLSearchParams(window.location.search).get("category");
+      if (cat === "CLASSROOM" || cat === "PUBLIC_INFRASTRUCTURE") {
+        setCategoryHint(cat);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const tracked = activeUrlsRef.current;
+    return () => {
+      tracked.forEach((url) => URL.revokeObjectURL(url));
+      tracked.clear();
+    };
+  }, []);
 
   const loadReports = useCallback(
     async (pageNum: number, statusVal: string) => {
@@ -86,7 +122,9 @@ export default function ReporterDashboardPage() {
           router.replace("/login");
           return;
         }
-        setErrorMsg(err instanceof Error ? err.message : "Gagal memuat daftar laporan.");
+        setErrorMsg(
+          err instanceof Error ? err.message : "Gagal memuat daftar laporan. Silakan muat ulang."
+        );
       } finally {
         setLoadingReports(false);
       }
@@ -104,7 +142,9 @@ export default function ReporterDashboardPage() {
       setSelectedReport(rep);
       setHistory(hist || []);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal memuat detail laporan.");
+      setErrorMsg(
+        err instanceof Error ? err.message : "Gagal memuat detail laporan. Coba pilih ulang."
+      );
     } finally {
       setLoadingDetail(false);
     }
@@ -141,22 +181,96 @@ export default function ReporterDashboardPage() {
     const fileList = e.target.files;
     if (!fileList) return;
     const nextFiles = Array.from(fileList);
-    if (photos.length + nextFiles.length > 3) {
-      setErrorMsg("Maksimal 3 foto kondisi awal yang dapat diunggah per laporan.");
+    e.target.value = "";
+
+    if (photos.length + videos.length + nextFiles.length > MAX_EVIDENCE_FILES) {
+      setErrorMsg(`Maksimal ${MAX_EVIDENCE_FILES} file gabungan (foto dan video) per laporan.`);
       return;
     }
-    const added: PhotoPreview[] = nextFiles.map((file) => ({
-      file,
-      previewUrl: URL.createObjectURL(file),
-    }));
+
+    for (const file of nextFiles) {
+      if (
+        file.type &&
+        !(ALLOWED_PHOTO_MIMES as readonly string[]).includes(file.type.toLowerCase())
+      ) {
+        setErrorMsg(`Format foto "${file.name}" tidak didukung. Gunakan JPEG, PNG, atau WebP.`);
+        return;
+      }
+      if (file.size <= 0) {
+        setErrorMsg(`File foto "${file.name}" kosong.`);
+        return;
+      }
+      if (file.size > MAX_PHOTO_BYTES) {
+        setErrorMsg(`Ukuran foto "${file.name}" melebihi batas 5 MB.`);
+        return;
+      }
+    }
+
+    setErrorMsg(null);
+    const added: MediaPreview[] = nextFiles.map((file) => {
+      const previewUrl = URL.createObjectURL(file);
+      activeUrlsRef.current.add(previewUrl);
+      return { file, previewUrl };
+    });
     setPhotos((prev) => [...prev, ...added]);
+  };
+
+  const handleVideoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList) return;
+    const nextFiles = Array.from(fileList);
     e.target.value = "";
+
+    if (photos.length + videos.length + nextFiles.length > MAX_EVIDENCE_FILES) {
+      setErrorMsg(`Maksimal ${MAX_EVIDENCE_FILES} file gabungan (foto dan video) per laporan.`);
+      return;
+    }
+
+    for (const file of nextFiles) {
+      if (
+        file.type &&
+        !(ALLOWED_VIDEO_MIMES as readonly string[]).includes(file.type.toLowerCase())
+      ) {
+        setErrorMsg(`Format video "${file.name}" tidak didukung. Gunakan MP4 atau WebM.`);
+        return;
+      }
+      if (file.size <= 0) {
+        setErrorMsg(`File video "${file.name}" kosong.`);
+        return;
+      }
+      if (file.size > MAX_VIDEO_BYTES) {
+        setErrorMsg(`Ukuran video "${file.name}" melebihi batas 25 MB.`);
+        return;
+      }
+    }
+
+    setErrorMsg(null);
+    const added: MediaPreview[] = nextFiles.map((file) => {
+      const previewUrl = URL.createObjectURL(file);
+      activeUrlsRef.current.add(previewUrl);
+      return { file, previewUrl };
+    });
+    setVideos((prev) => [...prev, ...added]);
   };
 
   const handleRemovePhoto = (idx: number) => {
     setPhotos((prev) => {
       const target = prev[idx];
-      if (target) URL.revokeObjectURL(target.previewUrl);
+      if (target) {
+        URL.revokeObjectURL(target.previewUrl);
+        activeUrlsRef.current.delete(target.previewUrl);
+      }
+      return prev.filter((_, i) => i !== idx);
+    });
+  };
+
+  const handleRemoveVideo = (idx: number) => {
+    setVideos((prev) => {
+      const target = prev[idx];
+      if (target) {
+        URL.revokeObjectURL(target.previewUrl);
+        activeUrlsRef.current.delete(target.previewUrl);
+      }
       return prev.filter((_, i) => i !== idx);
     });
   };
@@ -178,6 +292,7 @@ export default function ReporterDashboardPage() {
         category: categoryHint,
         locationNote,
         photos: photos.map((p) => p.file),
+        videos: videos.map((v) => v.file),
         mode,
         sendReport: (fd) => api.createReport(fd),
         onStageChange: setSubmitStage,
@@ -207,11 +322,21 @@ export default function ReporterDashboardPage() {
       });
       setDescription("");
       setLocationNote("");
-      photos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+      photos.forEach((p) => {
+        URL.revokeObjectURL(p.previewUrl);
+        activeUrlsRef.current.delete(p.previewUrl);
+      });
+      videos.forEach((v) => {
+        URL.revokeObjectURL(v.previewUrl);
+        activeUrlsRef.current.delete(v.previewUrl);
+      });
       setPhotos([]);
+      setVideos([]);
 
       await loadReports(1, statusFilter);
       await loadReportDetail(outcome.report.id);
+      setActiveTab("reports");
+      setMobileSection("list");
     } catch (err) {
       if (err instanceof ApiError) {
         const details =
@@ -220,7 +345,7 @@ export default function ReporterDashboardPage() {
             : "";
         setErrorMsg(err.message + details);
       } else {
-        setErrorMsg("Gagal mengirim laporan kerusakan.");
+        setErrorMsg("Gagal mengirim laporan kerusakan. Periksa jaringan lalu coba lagi.");
       }
     }
   };
@@ -231,51 +356,51 @@ export default function ReporterDashboardPage() {
   };
 
   const isBusy = submitStage !== "idle";
+  const totalSelectedFiles = photos.length + videos.length;
 
   const inAppNotifications = useMemo(() => {
     return reports.map((rep) => {
       let title = `Laporan ${rep.ticket_code} diterima`;
-      let body = "Laporan Anda telah tercatat dan sedang menunggu klasifikasi.";
-      let tone = "border-slate-200 bg-white";
+      let body = "Menunggu klasifikasi otomatis.";
+      let tone = "border-line bg-white";
 
       switch (rep.status) {
         case "DISPATCHED":
           title = `${rep.ticket_code} diteruskan ke Teknisi`;
-          body =
-            rep.damage_summary ||
-            "Klasifikasi selesai; laporan sedang menunggu teknisi mengambil tugas.";
-          tone = "border-blue-200 bg-blue-50/50";
+          body = rep.damage_summary || "Menunggu teknisi mengambil tugas.";
+          tone = "border-[#93C5FD] bg-[#EFF6FF]";
           break;
         case "NEEDS_REVIEW":
-          title = `${rep.ticket_code} sedang ditinjau Admin`;
-          body = "Laporan Anda sedang dalam antrean peninjauan klasifikasi oleh Admin.";
-          tone = "border-amber-200 bg-amber-50/50";
+          title = `${rep.ticket_code} ditinjau Admin`;
+          body = "Menunggu penetapan kategori & prioritas oleh Admin.";
+          tone = "border-[#F59E0B] bg-[#FFFBEB]";
           break;
         case "ASSIGNED":
-          title = `${rep.ticket_code} diambil oleh Teknisi`;
-          body = `Teknisi ${rep.assignee?.full_name || "Fasilitas"} telah menerima laporan Anda.`;
-          tone = "border-indigo-200 bg-indigo-50/50";
+          title = `${rep.ticket_code} diambil Teknisi`;
+          body = `Ditangani oleh ${rep.assignee?.full_name || "Teknisi"}.`;
+          tone = "border-[#A5B4FC] bg-[#EEF2FF]";
           break;
         case "IN_PROGRESS":
           title = `${rep.ticket_code} sedang dikerjakan`;
-          body = `Teknisi ${rep.assignee?.full_name || "Fasilitas"} sedang melakukan perbaikan di lokasi.`;
-          tone = "border-purple-200 bg-purple-50/50";
+          body = `${rep.assignee?.full_name || "Teknisi"} sedang memperbaiki fasilitas.`;
+          tone = "border-[#C084FC] bg-[#FAF5FF]";
           break;
         case "COMPLETED":
-          title = `${rep.ticket_code} telah selesai diperbaiki`;
-          body = "Perbaikan fasilitas telah selesai beserta foto hasil perbaikan.";
-          tone = "border-emerald-200 bg-emerald-50/50";
+          title = `${rep.ticket_code} selesai diperbaiki`;
+          body = "Perbaikan tuntas beserta dokumentasi hasil.";
+          tone = "border-[#34D399] bg-[#ECFDF5]";
           break;
         case "REJECTED":
-          title = `${rep.ticket_code} ditolak oleh Admin`;
-          body = "Laporan ditandai tidak valid atau duplikat oleh Admin.";
-          tone = "border-red-200 bg-red-50/50";
+          title = `${rep.ticket_code} ditolak Admin`;
+          body = "Laporan ditandai tidak valid atau duplikat.";
+          tone = "border-crimson/40 bg-blush";
           break;
       }
       return {
         id: rep.id,
         ticketCode: rep.ticket_code,
         status: rep.status,
+        category: rep.location_category,
         title,
         body,
         updatedAt: rep.updated_at,
@@ -286,8 +411,11 @@ export default function ReporterDashboardPage() {
 
   if (authChecking || !user) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
-        <div className="rounded-xl border border-slate-200 bg-white px-6 py-4 text-sm text-slate-600 shadow-sm">
+      <main
+        id="konten-utama"
+        className="flex min-h-screen items-center justify-center bg-canvas p-6"
+      >
+        <div className="rounded-2xl border border-line bg-white px-6 py-4 text-sm font-medium text-muted shadow-sm">
           Memuat halaman Pelapor...
         </div>
       </main>
@@ -295,20 +423,55 @@ export default function ReporterDashboardPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-canvas text-ink">
       <TopNavbar user={user} activeRole="REPORTER" />
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+      <main id="konten-utama" className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-7">
+        {/* Mobile View Switcher (keeps mobile reporting uncluttered) */}
+        <div
+          role="tablist"
+          aria-label="Menu Pelapor"
+          className="mb-5 grid grid-cols-2 gap-2 rounded-2xl border border-line bg-white p-1.5 shadow-sm lg:hidden"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileSection === "form"}
+            onClick={() => setMobileSection("form")}
+            className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-extrabold transition-colors ${
+              mobileSection === "form"
+                ? "bg-crimson text-white"
+                : "text-ink hover:bg-stonewarm"
+            }`}
+          >
+            Buat Laporan
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileSection === "list"}
+            onClick={() => setMobileSection("list")}
+            className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-extrabold transition-colors ${
+              mobileSection === "list"
+                ? "bg-crimson text-white"
+                : "text-ink hover:bg-stonewarm"
+            }`}
+          >
+            Laporan Saya ({totalReports})
+          </button>
+        </div>
+
         {errorMsg && (
           <div
             role="alert"
-            className="mb-6 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+            className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-crimson bg-blush px-4 py-3 text-xs font-semibold text-crimson-dark"
           >
             <span>{errorMsg}</span>
             <button
               type="button"
+              aria-label="Tutup pesan kesalahan"
               onClick={() => setErrorMsg(null)}
-              className="ml-4 font-bold text-red-900"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg font-bold text-crimson-dark hover:bg-white/60"
             >
               ✕
             </button>
@@ -318,136 +481,345 @@ export default function ReporterDashboardPage() {
         {successNotice && (
           <div
             role="status"
-            className={`mb-6 flex items-center justify-between rounded-xl border px-4 py-3 text-xs font-medium ${
+            className={`mb-5 flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-semibold ${
               successNotice.withoutGps
-                ? "border-amber-200 bg-amber-50 text-amber-900"
-                : "border-emerald-200 bg-emerald-50 text-emerald-900"
+                ? "border-[#D97706] bg-[#FEF3C7] text-[#78350F]"
+                : "border-[#10B981] bg-[#D1FAE5] text-[#065F46]"
             }`}
           >
             <span>{successNotice.message}</span>
             <button
               type="button"
+              aria-label="Tutup notifikasi berhasil"
               onClick={() => setSuccessNotice(null)}
-              className={`ml-4 font-bold ${
-                successNotice.withoutGps ? "text-amber-900" : "text-emerald-900"
-              }`}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg font-bold hover:bg-black/5"
             >
               ✕
             </button>
           </div>
         )}
 
-        <div className="grid gap-8 lg:grid-cols-12">
-          {/* Left Column: Report Creation Form */}
-          <section className="lg:col-span-5">
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <h1 className="text-lg font-bold text-slate-900">
-                Buat Laporan Kerusakan
-              </h1>
-              <p className="mt-1 text-xs text-slate-500">
-                Isi informasi fasilitas yang rusak, tambahkan lokasi, lalu unggah foto bukti.
-              </p>
-
-              <form onSubmit={(e) => void handleCreateReport(e)} className="mt-5 space-y-4">
+        <div className="grid gap-7 lg:grid-cols-12">
+          {/* Left Column: Minimalist Visual Report Form (matching screen 6 of referensi web ui.jpg) */}
+          <section
+            className={`lg:col-span-5 ${mobileSection === "form" ? "block" : "hidden lg:block"}`}
+          >
+            <div className="overflow-hidden rounded-3xl border border-line bg-white shadow-sm">
+              {/* Crimson Header with Campus Silhouette */}
+              <div className="on-crimson flex items-center justify-between gap-3 bg-crimson px-5 py-4 text-white sm:px-6">
                 <div>
-                  <label
-                    htmlFor="category_hint"
-                    className="block text-xs font-semibold text-slate-700"
-                  >
-                    Kategori Fasilitas
-                  </label>
-                  <select
-                    id="category_hint"
-                    value={categoryHint}
-                    onChange={(e) => setCategoryHint(e.target.value as LocationCategory)}
-                    className="mt-1.5 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
-                  >
-                    <option value="CLASSROOM">
-                      Fasilitas Ruang Kelas (AC, Proyektor, Papan Tulis, Kursi)
-                    </option>
-                    <option value="PUBLIC_INFRASTRUCTURE">
-                      Infrastruktur Umum (Toilet, Lift, Koridor, Taman, Jalan)
-                    </option>
-                  </select>
+                  <h1 className="text-lg font-extrabold tracking-tight text-white sm:text-xl">
+                    Lapor Kerusakan
+                  </h1>
+                  <p className="mt-0.5 text-xs text-canvas">
+                    Pilih area, isi detail singkat, dan unggah bukti.
+                  </p>
                 </div>
+                <CampusHeaderSilhouette />
+              </div>
 
+              <form
+                onSubmit={(e) => void handleCreateReport(e)}
+                className="space-y-4 p-5 sm:p-6"
+              >
+                {/* 1. Visual Category Picker Cards */}
+                <fieldset>
+                  <legend className="text-xs font-extrabold text-ink">Area Fasilitas</legend>
+                  <div className="mt-2 grid grid-cols-2 gap-2.5">
+                    {(
+                      [
+                        {
+                          value: "CLASSROOM" as const,
+                          title: "Ruang Kelas",
+                          sub: "AC, proyektor, kursi",
+                          img: "/images/category-classroom.jpg",
+                          alt: "Ilustrasi fasilitas ruang kelas",
+                        },
+                        {
+                          value: "PUBLIC_INFRASTRUCTURE" as const,
+                          title: "Infrastruktur",
+                          sub: "Toilet, lift, koridor",
+                          img: "/images/category-infrastructure.jpg",
+                          alt: "Ilustrasi infrastruktur umum kampus",
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = categoryHint === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setCategoryHint(opt.value)}
+                          className={`relative flex flex-col overflow-hidden rounded-2xl border-2 p-2 text-left transition-colors ${
+                            active
+                              ? "border-crimson bg-blush/50"
+                              : "border-line bg-cream/60 hover:border-fieldline"
+                          }`}
+                        >
+                          <div className="overflow-hidden rounded-xl bg-cream">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={opt.img}
+                              alt={opt.alt}
+                              width={1200}
+                              height={896}
+                              className="aspect-[16/9] w-full object-cover"
+                            />
+                          </div>
+                          <div className="mt-2 flex items-center justify-between gap-1 px-0.5">
+                            <span className="text-xs font-extrabold text-ink">{opt.title}</span>
+                            {active && (
+                              <span
+                                aria-hidden="true"
+                                className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-crimson text-[10px] font-bold text-white"
+                              >
+                                ✓
+                              </span>
+                            )}
+                          </div>
+                          <span className="px-0.5 text-[11px] text-muted">{opt.sub}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+
+                {/* 2. Short Damage Description */}
                 <div>
-                  <label
-                    htmlFor="description"
-                    className="block text-xs font-semibold text-slate-700"
-                  >
-                    Deskripsi Kerusakan *
+                  <label htmlFor="description" className="block text-xs font-extrabold text-ink">
+                    Apa yang rusak? *
                   </label>
                   <textarea
                     id="description"
                     required
                     minLength={10}
                     maxLength={2000}
-                    rows={4}
+                    rows={3}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Contoh: Proyektor di ruang kuliah 3.04 tidak menyala sejak pagi, lampu indikator berkedip merah..."
-                    className="mt-1.5 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                    placeholder="Contoh: Proyektor ruang 3.04 mati total, lampu merah berkedip."
+                    className="mt-1.5 block w-full rounded-xl border border-fieldline bg-cream px-3.5 py-2.5 text-sm text-ink placeholder:text-muted focus:border-crimson focus:bg-white focus:outline-none"
                   />
                 </div>
 
+                {/* 3. Location Input with Pin Icon (matching Confirm Location style) */}
                 <div>
-                  <label
-                    htmlFor="location_note"
-                    className="block text-xs font-semibold text-slate-700"
-                  >
-                    Catatan Lokasi (Gedung / Lantai / Ruang)
-                  </label>
-                  <input
-                    ref={locationNoteRef}
-                    id="location_note"
-                    type="text"
-                    maxLength={300}
-                    value={locationNote}
-                    onChange={(e) => setLocationNote(e.target.value)}
-                    placeholder="Contoh: Gedung TULT Lantai 3, Ruang 3.04"
-                    className="mt-1.5 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
-                  />
-                  <p className="mt-1 text-[11px] text-slate-500">
-                    Lokasi GPS akan diambil otomatis saat laporan dikirim. Catatan ini membantu
-                    memperjelas lokasi atau digunakan jika GPS tidak tersedia.
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="location_note"
+                      className="text-xs font-extrabold text-ink"
+                    >
+                      Lokasi (Gedung / Ruang)
+                    </label>
+                    <span className="text-[11px] font-medium text-muted">
+                      GPS otomatis saat kirim
+                    </span>
+                  </div>
+                  <div className="relative mt-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-crimson"
+                    >
+                      <svg
+                        className="h-4 w-4"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={2}
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"
+                        />
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z"
+                        />
+                      </svg>
+                    </span>
+                    <input
+                      ref={locationNoteRef}
+                      id="location_note"
+                      type="text"
+                      maxLength={300}
+                      value={locationNote}
+                      onChange={(e) => setLocationNote(e.target.value)}
+                      placeholder="Contoh: Gedung TULT Lt. 3, Ruang 3.04"
+                      className="block min-h-[46px] w-full rounded-xl border border-fieldline bg-cream py-2.5 pl-9 pr-3.5 text-sm text-ink placeholder:text-muted focus:border-crimson focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* 4. Separate Photo & Video Pickers (Minimalist Icon Action Tiles) */}
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-ink">
+                      Bukti Foto / Video *
+                    </span>
+                    <span className="rounded-lg bg-stonewarm px-2 py-0.5 text-[11px] font-bold text-ink">
+                      {totalSelectedFiles}/{MAX_EVIDENCE_FILES} file
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-muted">
+                    Minimal 1 file (foto saja, video saja, atau keduanya; masing-masing opsional).
                   </p>
-                </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700">
-                    Foto Bukti Kerusakan (Maksimal 3 Foto, JPEG/PNG/WebP ≤ 5 MB)
-                  </label>
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    multiple
-                    onChange={handlePhotoChange}
-                    className="mt-1.5 block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-900 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-slate-800"
-                  />
+                  <div className="mt-2 grid grid-cols-2 gap-2.5">
+                    <label
+                      htmlFor="evidence_photos"
+                      className={`flex min-h-[54px] items-center gap-2.5 rounded-xl border border-fieldline bg-cream px-3 py-2 transition-colors focus-within:ring-2 focus-within:ring-crimson hover:bg-stonewarm ${
+                        isBusy || totalSelectedFiles >= MAX_EVIDENCE_FILES
+                          ? "cursor-not-allowed opacity-50"
+                          : ""
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-crimson text-white"
+                      >
+                        <svg
+                          className="h-4 w-4"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M6.827 6.175A2.31 2.31 0 0 1 5.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 0 0-1.134-.175 2.31 2.31 0 0 1-1.64-1.055l-.822-1.316a2.192 2.192 0 0 0-1.736-1.039 48.774 48.774 0 0 0-5.232 0 2.192 2.192 0 0 0-1.736 1.039l-.821 1.316Z"
+                          />
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M16.5 12.75a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0Z"
+                          />
+                        </svg>
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-xs font-extrabold text-ink">Tambah Foto</span>
+                        <span className="block text-[10px] text-muted">Maks. 5 MB</span>
+                      </span>
+                      <input
+                        id="evidence_photos"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        multiple
+                        disabled={isBusy || totalSelectedFiles >= MAX_EVIDENCE_FILES}
+                        onChange={handlePhotoChange}
+                        className="sr-only"
+                      />
+                    </label>
 
+                    <label
+                      htmlFor="evidence_videos"
+                      className={`flex min-h-[54px] items-center gap-2.5 rounded-xl border border-fieldline bg-cream px-3 py-2 transition-colors focus-within:ring-2 focus-within:ring-crimson hover:bg-stonewarm ${
+                        isBusy || totalSelectedFiles >= MAX_EVIDENCE_FILES
+                          ? "cursor-not-allowed opacity-50"
+                          : ""
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ink text-white"
+                      >
+                        <svg
+                          className="h-4 w-4"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={2}
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="m15.75 10.5 4.72-4.72a.75.75 0 0 1 1.28.53v11.38a.75.75 0 0 1-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 0 0 2.25-2.25v-9a2.25 2.25 0 0 0-2.25-2.25h-9A2.25 2.25 0 0 0 2.25 7.5v9a2.25 2.25 0 0 0 2.25 2.25Z"
+                          />
+                        </svg>
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block text-xs font-extrabold text-ink">Tambah Video</span>
+                        <span className="block text-[10px] text-muted">Maks. 25 MB</span>
+                      </span>
+                      <input
+                        id="evidence_videos"
+                        type="file"
+                        accept="video/mp4,video/webm"
+                        multiple
+                        disabled={isBusy || totalSelectedFiles >= MAX_EVIDENCE_FILES}
+                        onChange={handleVideoChange}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Photo Previews */}
                   {photos.length > 0 && (
-                    <div className="mt-3 grid grid-cols-3 gap-2">
+                    <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                       {photos.map((p, idx) => (
                         <div
                           key={`${p.file.name}-${idx}`}
-                          className="relative overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
+                          className="relative overflow-hidden rounded-xl border border-line bg-cream"
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img
                             src={p.previewUrl}
                             alt={p.file.name}
+                            width={320}
+                            height={192}
                             className="h-24 w-full object-cover"
                           />
                           <button
                             type="button"
+                            aria-label={`Hapus foto ${p.file.name}`}
                             onClick={() => handleRemovePhoto(idx)}
-                            className="absolute right-1 top-1 rounded-full bg-slate-900/80 px-1.5 py-0.5 text-[10px] font-bold text-white"
+                            className="absolute right-1.5 top-1.5 inline-flex h-7 w-7 items-center justify-center rounded-lg bg-ink/85 text-xs font-bold text-white hover:bg-crimson"
                           >
                             ✕
                           </button>
-                          <div className="truncate bg-white px-1.5 py-1 text-[10px] text-slate-600">
-                            {p.file.name}
+                          <div className="flex items-center justify-between gap-1 bg-white px-2 py-1 text-[10px] text-muted">
+                            <span className="truncate font-medium text-ink">{p.file.name}</span>
+                            <span className="shrink-0">{formatFileSize(p.file.size)}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Video Previews with Playback Controls */}
+                  {videos.length > 0 && (
+                    <div className="mt-3 space-y-2.5">
+                      {videos.map((v, idx) => (
+                        <div
+                          key={`${v.file.name}-${idx}`}
+                          className="overflow-hidden rounded-xl border border-line bg-ink"
+                        >
+                          <video
+                            src={v.previewUrl}
+                            controls
+                            preload="metadata"
+                            playsInline
+                            width={480}
+                            height={270}
+                            className="aspect-video max-h-48 w-full bg-ink object-contain"
+                          />
+                          <div className="flex items-center justify-between gap-2 bg-white px-3 py-2 text-xs">
+                            <div className="min-w-0">
+                              <div className="truncate font-bold text-ink">{v.file.name}</div>
+                              <div className="text-[11px] text-muted">
+                                Video · {formatFileSize(v.file.size)}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveVideo(idx)}
+                              className="inline-flex min-h-[36px] shrink-0 items-center rounded-lg border border-crimson/50 bg-blush px-3 py-1 text-xs font-bold text-crimson-dark hover:bg-crimson hover:text-white"
+                            >
+                              Hapus
+                            </button>
                           </div>
                         </div>
                       ))}
@@ -455,29 +827,30 @@ export default function ReporterDashboardPage() {
                   )}
                 </div>
 
+                {/* GPS Fallback Alert */}
                 {gpsFailure && (
                   <div
                     role="alert"
-                    className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-950"
+                    className="rounded-2xl border border-[#D97706] bg-[#FEF3C7] p-3.5 text-xs text-[#78350F]"
                   >
-                    <div className="font-semibold text-amber-900">{gpsFailure.title}</div>
-                    <p className="mt-1 leading-relaxed text-amber-800">{gpsFailure.message}</p>
+                    <div className="font-extrabold">{gpsFailure.title}</div>
+                    <p className="mt-1 leading-relaxed">{gpsFailure.message}</p>
                     <div className="mt-3 flex flex-wrap gap-2">
                       {gpsFailure.reason !== "UNSUPPORTED" && (
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => void runReportSubmission("auto_gps")}
-                          className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                          className="inline-flex min-h-[44px] items-center rounded-xl border border-[#B45309] bg-white px-3.5 py-2 text-xs font-bold text-[#78350F] hover:bg-[#FDE68A] disabled:opacity-50"
                         >
-                          Coba Ambil GPS Lagi
+                          Coba GPS Lagi
                         </button>
                       )}
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => void runReportSubmission("manual_without_gps")}
-                        className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                        className="inline-flex min-h-[44px] items-center rounded-xl bg-ink px-3.5 py-2 text-xs font-bold text-white hover:bg-black disabled:opacity-50"
                       >
                         Kirim Tanpa GPS
                       </button>
@@ -488,30 +861,34 @@ export default function ReporterDashboardPage() {
                 <button
                   type="submit"
                   disabled={isBusy}
-                  className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-slate-800 disabled:opacity-50"
+                  className="min-h-[48px] w-full rounded-xl bg-crimson px-4 py-3 text-sm font-extrabold text-white transition-colors hover:bg-crimson-dark active:bg-crimson-deep disabled:opacity-50"
                 >
                   {submitStage === "capturing_gps"
                     ? "Mengambil lokasi GPS..."
                     : submitStage === "submitting"
-                      ? "Mengirim Laporan..."
-                      : "Kirim Laporan Kerusakan"}
+                      ? "Mengirim laporan..."
+                      : "Kirim Laporan"}
                 </button>
               </form>
             </div>
           </section>
 
-          {/* Right Column: Reports List, In-App Notifications, and Detail Timeline */}
-          <section className="space-y-6 lg:col-span-7">
-            <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
+          {/* Right Column: Thumbnail-Backed Reports List, Notifications & Detail */}
+          <section
+            className={`space-y-6 lg:col-span-7 ${
+              mobileSection === "list" ? "block" : "hidden lg:block"
+            }`}
+          >
+            <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setActiveTab("reports")}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    className={`min-h-[44px] rounded-xl px-3.5 py-2 text-xs font-extrabold transition-colors ${
                       activeTab === "reports"
-                        ? "bg-slate-900 text-white"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        ? "bg-crimson text-white"
+                        : "bg-cream text-ink hover:bg-stonewarm"
                     }`}
                   >
                     Laporan Saya ({totalReports})
@@ -519,10 +896,10 @@ export default function ReporterDashboardPage() {
                   <button
                     type="button"
                     onClick={() => setActiveTab("notifications")}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                    className={`min-h-[44px] rounded-xl px-3.5 py-2 text-xs font-extrabold transition-colors ${
                       activeTab === "notifications"
-                        ? "bg-slate-900 text-white"
-                        : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        ? "bg-crimson text-white"
+                        : "bg-cream text-ink hover:bg-stonewarm"
                     }`}
                   >
                     Notifikasi ({inAppNotifications.length})
@@ -531,7 +908,7 @@ export default function ReporterDashboardPage() {
 
                 <div className="flex items-center gap-2">
                   <select
-                    aria-label="Filter Status Laporan"
+                    aria-label="Filter status laporan"
                     value={statusFilter}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -539,14 +916,14 @@ export default function ReporterDashboardPage() {
                       setPage(1);
                       void loadReports(1, val);
                     }}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                    className="min-h-[44px] rounded-xl border border-fieldline bg-cream px-3 py-2 text-xs font-semibold text-ink"
                   >
                     <option value="">Semua Status</option>
                     <option value="SUBMITTED">Terkirim</option>
                     <option value="NEEDS_REVIEW">Perlu Ditinjau</option>
                     <option value="DISPATCHED">Menunggu Teknisi</option>
                     <option value="ASSIGNED">Ditugaskan</option>
-                    <option value="IN_PROGRESS">Sedang Dikerjakan</option>
+                    <option value="IN_PROGRESS">Dikerjakan</option>
                     <option value="COMPLETED">Selesai</option>
                     <option value="REJECTED">Ditolak</option>
                   </select>
@@ -557,7 +934,7 @@ export default function ReporterDashboardPage() {
                       if (selectedReport) void loadReportDetail(selectedReport.id);
                     }}
                     disabled={loadingReports}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3.5 py-2 text-xs font-bold text-ink hover:bg-stonewarm disabled:opacity-50"
                   >
                     {loadingReports ? "Memuat..." : "Segarkan"}
                   </button>
@@ -565,87 +942,130 @@ export default function ReporterDashboardPage() {
               </div>
 
               {activeTab === "notifications" ? (
-                <div className="mt-4 space-y-3">
-                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-                    Menampilkan pembaruan status terkini untuk setiap laporan yang Anda ajukan. Klik
-                    salah satu notifikasi untuk melihat detail laporan.
-                  </div>
+                <div className="mt-4 space-y-2.5">
                   {inAppNotifications.length === 0 ? (
-                    <div className="py-8 text-center text-sm text-slate-500">
-                      Belum ada notifikasi laporan.
+                    <div className="rounded-2xl border border-dashed border-fieldline px-4 py-8 text-center">
+                      <p className="text-sm font-semibold text-ink">Belum ada notifikasi</p>
+                      <p className="mt-1 text-xs text-muted">
+                        Pembaruan status laporan Anda akan muncul di sini setelah laporan dikirim.
+                      </p>
                     </div>
                   ) : (
                     inAppNotifications.map((n) => (
-                      <div
+                      <button
                         key={n.id}
+                        type="button"
                         onClick={() => {
                           setActiveTab("reports");
                           void loadReportDetail(n.id);
                         }}
-                        className={`cursor-pointer rounded-xl border p-4 transition hover:shadow-sm ${n.tone}`}
+                        className={`flex w-full items-start gap-3 rounded-2xl border p-3.5 text-left transition-colors hover:border-crimson ${n.tone}`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-slate-900">{n.title}</span>
-                          <StatusBadge status={n.status as ReportStatus} />
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={categoryThumbnail(n.category)}
+                          alt=""
+                          width={120}
+                          height={90}
+                          loading="lazy"
+                          className="h-14 w-14 shrink-0 rounded-xl object-cover"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-extrabold text-ink">{n.title}</span>
+                            <StatusBadge status={n.status as ReportStatus} />
+                          </div>
+                          <p className="mt-1 text-xs text-muted">{n.body}</p>
+                          <div className="mt-1.5 text-[11px] text-muted">
+                            {formatJakartaDate(n.updatedAt)}
+                          </div>
                         </div>
-                        <p className="mt-1 text-xs text-slate-700">{n.body}</p>
-                        <div className="mt-2 text-[11px] text-slate-500">
-                          Diperbarui: {formatJakartaDate(n.updatedAt)}
-                        </div>
-                      </div>
+                      </button>
                     ))
                   )}
                 </div>
               ) : (
                 <div className="mt-4 space-y-3">
                   {loadingReports && reports.length === 0 ? (
-                    <div className="py-8 text-center text-sm text-slate-500">
+                    <div className="py-8 text-center text-sm font-medium text-muted">
                       Memuat daftar laporan Anda...
                     </div>
                   ) : reports.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-300 py-10 text-center text-sm text-slate-500">
-                      Belum ada laporan kerusakan yang ditemukan.
+                    <div className="rounded-2xl border border-dashed border-fieldline px-4 py-9 text-center">
+                      <p className="text-sm font-bold text-ink">
+                        {statusFilter
+                          ? "Tidak ada laporan pada status ini"
+                          : "Belum ada laporan kerusakan"}
+                      </p>
+                      <p className="mt-1 text-xs text-muted">
+                        {statusFilter
+                          ? "Ubah filter status untuk melihat laporan lainnya."
+                          : "Gunakan formulir Lapor Kerusakan untuk mengirim laporan pertama Anda."}
+                      </p>
+                      {!statusFilter && (
+                        <button
+                          type="button"
+                          onClick={() => setMobileSection("form")}
+                          className="mt-4 inline-flex min-h-[44px] items-center rounded-xl bg-crimson px-4 py-2 text-xs font-extrabold text-white lg:hidden"
+                        >
+                          Buat Laporan Baru
+                        </button>
+                      )}
                     </div>
                   ) : (
                     reports.map((rep) => (
-                      <div
+                      <button
                         key={rep.id}
+                        type="button"
                         onClick={() => void loadReportDetail(rep.id)}
-                        className={`cursor-pointer rounded-xl border p-4 transition hover:border-slate-400 ${
+                        className={`flex w-full items-start gap-3.5 rounded-2xl border-2 p-3.5 text-left transition-colors ${
                           selectedReport?.id === rep.id
-                            ? "border-slate-900 bg-slate-50"
-                            : "border-slate-200 bg-white"
+                            ? "border-crimson bg-blush/35"
+                            : "border-line bg-white hover:border-fieldline"
                         }`}
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs font-bold text-slate-900">
-                              {rep.ticket_code}
+                        {/* Thumbnail card matching Pet school nearby list in referensi web ui.jpg */}
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={categoryThumbnail(rep.location_category)}
+                          alt=""
+                          width={160}
+                          height={120}
+                          loading="lazy"
+                          className="h-16 w-16 shrink-0 rounded-xl border border-line object-cover sm:h-20 sm:w-20"
+                        />
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-xs font-extrabold text-ink">
+                                {rep.ticket_code}
+                              </span>
+                              <StatusBadge status={rep.status} />
+                            </div>
+                            <span className="text-[11px] text-muted">
+                              {formatJakartaDate(rep.created_at)}
                             </span>
-                            <StatusBadge status={rep.status} />
                           </div>
-                          <span className="text-xs text-slate-500">
-                            {formatJakartaDate(rep.created_at)}
-                          </span>
-                        </div>
 
-                        <p className="mt-2 line-clamp-2 text-sm text-slate-800">
-                          {rep.description}
-                        </p>
+                          <p className="mt-1.5 line-clamp-2 text-sm font-medium text-ink">
+                            {rep.description}
+                          </p>
 
-                        <div className="mt-3 flex flex-wrap items-center gap-2">
-                          <CategoryBadge category={rep.location_category} />
-                          <PriorityBadge
-                            score={rep.priority_score}
-                            source={rep.priority_source}
-                          />
-                          {rep.location_note && (
-                            <span className="text-xs text-slate-600">
-                              {rep.location_note}
-                            </span>
-                          )}
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <CategoryBadge category={rep.location_category} />
+                            <PriorityBadge
+                              score={rep.priority_score}
+                              source={rep.priority_source}
+                            />
+                            {rep.location_note && (
+                              <span className="truncate text-xs text-muted">
+                                {rep.location_note}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      </button>
                     ))
                   )}
                 </div>
@@ -654,45 +1074,41 @@ export default function ReporterDashboardPage() {
 
             {/* Selected Report Detail & Timeline */}
             {selectedReport && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4">
+              <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-base font-bold text-slate-900">
-                        Detail Laporan {selectedReport.ticket_code}
+                      <h2 className="text-base font-extrabold text-ink">
+                        Detail {selectedReport.ticket_code}
                       </h2>
                       <StatusBadge status={selectedReport.status} />
                       <AIStatusBadge status={selectedReport.ai_status} />
                     </div>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      Dibuat pada {formatJakartaDate(selectedReport.created_at)}
+                    <p className="mt-0.5 text-xs text-muted">
+                      Dibuat {formatJakartaDate(selectedReport.created_at)}
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => void loadReportDetail(selectedReport.id)}
                     disabled={loadingDetail}
-                    className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3.5 py-2 text-xs font-bold text-ink hover:bg-stonewarm disabled:opacity-50"
                   >
-                    {loadingDetail ? "Memuat..." : "Perbarui Detail"}
+                    {loadingDetail ? "Memuat..." : "Perbarui"}
                   </button>
                 </div>
 
                 <div className="mt-4 space-y-4 text-sm">
                   <div>
-                    <div className="text-xs font-semibold uppercase text-slate-500">
-                      Deskripsi Kerusakan
-                    </div>
-                    <p className="mt-1 whitespace-pre-line text-slate-900">
+                    <div className="text-xs font-bold text-muted">Deskripsi</div>
+                    <p className="mt-1 whitespace-pre-line text-ink">
                       {selectedReport.description}
                     </p>
                   </div>
 
-                  <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
+                  <div className="grid gap-3 rounded-2xl border border-line bg-cream/70 p-4 sm:grid-cols-2">
                     <div>
-                      <div className="text-xs font-semibold uppercase text-slate-500">
-                        Kategori & Prioritas
-                      </div>
+                      <div className="text-xs font-bold text-muted">Kategori & Prioritas</div>
                       <div className="mt-1.5 flex flex-wrap gap-1.5">
                         <CategoryBadge category={selectedReport.location_category} />
                         <PriorityBadge
@@ -701,17 +1117,16 @@ export default function ReporterDashboardPage() {
                         />
                       </div>
                       {selectedReport.damage_summary && (
-                        <p className="mt-2 text-xs text-slate-700">
-                          <strong>Ringkasan:</strong> {selectedReport.damage_summary}
+                        <p className="mt-2 text-xs text-ink">
+                          <span className="font-bold">Ringkasan:</span>{" "}
+                          {selectedReport.damage_summary}
                         </p>
                       )}
                     </div>
 
                     <div>
-                      <div className="text-xs font-semibold uppercase text-slate-500">
-                        Lokasi & Teknisi
-                      </div>
-                      <p className="mt-1 text-xs text-slate-800">
+                      <div className="text-xs font-bold text-muted">Lokasi & Teknisi</div>
+                      <p className="mt-1 text-xs font-semibold text-ink">
                         {selectedReport.location.note || "Tanpa catatan lokasi"}
                       </p>
                       {selectedReport.location.maps_url ? (
@@ -719,88 +1134,125 @@ export default function ReporterDashboardPage() {
                           href={selectedReport.location.maps_url}
                           target="_blank"
                           rel="noreferrer"
-                          className="mt-1 inline-block text-xs font-semibold text-blue-700 underline"
+                          className="mt-1.5 inline-flex min-h-[36px] items-center gap-1 text-xs font-extrabold text-crimson underline hover:text-crimson-dark"
                         >
-                          Buka Koordinat di Google Maps ↗
+                          <span>Buka titik lokasi di Google Maps</span>
                         </a>
                       ) : (
-                        <p className="mt-1 text-xs text-slate-500">
-                          Koordinat GPS tidak tersedia (menggunakan catatan lokasi manual)
+                        <p className="mt-1 text-xs text-muted">
+                          Tanpa koordinat GPS (menggunakan catatan lokasi manual)
                         </p>
                       )}
-                      <div className="mt-2 text-xs text-slate-700">
-                        <strong>Teknisi Ditugaskan:</strong>{" "}
-                        {selectedReport.assignee ? selectedReport.assignee.full_name : "Belum ada"}
+                      <div className="mt-2 text-xs text-ink">
+                        <span className="font-bold">Teknisi:</span>{" "}
+                        {selectedReport.assignee ? selectedReport.assignee.full_name : "Menunggu"}
                       </div>
                     </div>
                   </div>
 
                   {/* Attachments BEFORE & AFTER */}
                   <div>
-                    <div className="text-xs font-semibold uppercase text-slate-500">
-                      Lampiran Foto ({selectedReport.attachments?.length || 0})
+                    <div className="text-xs font-bold text-muted">
+                      Bukti Lampiran ({selectedReport.attachments?.length || 0})
                     </div>
                     {!selectedReport.attachments || selectedReport.attachments.length === 0 ? (
-                      <p className="mt-1 text-xs text-slate-500">Tidak ada foto lampiran.</p>
+                      <p className="mt-1 text-xs text-muted">Tidak ada lampiran bukti.</p>
                     ) : (
                       <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3">
-                        {selectedReport.attachments.map((att) => (
-                          <a
-                            key={att.id}
-                            href={att.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="group overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
-                          >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={att.url}
-                              alt={att.original_filename || att.kind}
-                              className="h-28 w-full object-cover transition group-hover:scale-105"
-                            />
-                            <div className="flex items-center justify-between bg-white px-2.5 py-1.5 text-[11px]">
-                              <span
-                                className={`rounded px-1.5 py-0.5 font-semibold ${
-                                  att.kind === "AFTER"
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-blue-100 text-blue-800"
-                                }`}
-                              >
-                                {formatAttachmentKindLabel(att.kind)}
-                              </span>
-                              <span className="truncate text-slate-500">
-                                {Math.round(att.size_bytes / 1024)} KB
-                              </span>
+                        {selectedReport.attachments.map((att) =>
+                          isVideoMimeType(att.mime_type) ? (
+                            <div
+                              key={att.id}
+                              className="col-span-2 overflow-hidden rounded-2xl border border-line bg-ink"
+                            >
+                              <video
+                                src={att.url}
+                                controls
+                                preload="metadata"
+                                playsInline
+                                width={480}
+                                height={270}
+                                className="aspect-video max-h-56 w-full bg-ink object-contain"
+                              />
+                              <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 text-xs">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="rounded-lg bg-blush px-2 py-0.5 font-bold text-crimson-dark">
+                                    Video · {formatAttachmentKindLabel(att.kind)}
+                                  </span>
+                                  <span className="text-muted">
+                                    {formatFileSize(att.size_bytes)}
+                                  </span>
+                                </div>
+                                <a
+                                  href={att.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="font-bold text-crimson underline hover:text-crimson-dark"
+                                >
+                                  Buka penuh
+                                </a>
+                              </div>
                             </div>
-                          </a>
-                        ))}
+                          ) : (
+                            <a
+                              key={att.id}
+                              href={att.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="group overflow-hidden rounded-2xl border border-line bg-cream"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={att.url}
+                                alt={att.original_filename || att.kind}
+                                width={320}
+                                height={224}
+                                className="h-28 w-full object-cover"
+                              />
+                              <div className="flex items-center justify-between bg-white px-2.5 py-1.5 text-[11px]">
+                                <span
+                                  className={`rounded-lg px-1.5 py-0.5 font-bold ${
+                                    att.kind === "AFTER"
+                                      ? "bg-[#D1FAE5] text-[#065F46]"
+                                      : "bg-blush text-crimson-dark"
+                                  }`}
+                                >
+                                  {formatAttachmentKindLabel(att.kind)}
+                                </span>
+                                <span className="truncate text-muted">
+                                  {formatFileSize(att.size_bytes)}
+                                </span>
+                              </div>
+                            </a>
+                          )
+                        )}
                       </div>
                     )}
                   </div>
 
                   {/* Timeline Status History */}
                   <div>
-                    <div className="text-xs font-semibold uppercase text-slate-500">
-                      Riwayat Perkembangan Status ({history.length})
+                    <div className="text-xs font-bold text-muted">
+                      Riwayat Status ({history.length})
                     </div>
-                    <ol className="mt-3 space-y-3 border-l-2 border-slate-200 pl-4">
+                    <ol className="mt-3 space-y-3 border-l-2 border-line pl-4">
                       {history.map((h) => (
                         <li key={h.id} className="relative text-xs">
-                          <span className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full bg-slate-900" />
+                          <span className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full bg-crimson" />
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold text-slate-900">
+                            <span className="font-bold text-ink">
                               {h.from_status
-                                ? `${formatStatusLabel(h.from_status)} → ${formatStatusLabel(h.to_status)}`
+                                ? `${formatStatusLabel(h.from_status)} ke ${formatStatusLabel(h.to_status)}`
                                 : formatStatusLabel(h.to_status)}
                             </span>
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                            <span className="rounded-lg bg-stonewarm px-2 py-0.5 text-[11px] font-semibold text-ink">
                               {formatActorLabel(h.actor_type)}
                             </span>
-                            <span className="text-slate-500">
+                            <span className="text-muted">
                               {formatJakartaDate(h.created_at)}
                             </span>
                           </div>
-                          {h.note && <p className="mt-0.5 text-slate-600">{h.note}</p>}
+                          {h.note && <p className="mt-0.5 text-muted">{h.note}</p>}
                         </li>
                       ))}
                     </ol>

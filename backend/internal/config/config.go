@@ -32,9 +32,10 @@ type Config struct {
 	CookieSecure bool
 
 	// Shared storage settings
-	UploadDir      string
-	UploadMaxBytes int64
-	UploadMaxFiles int
+	UploadDir           string
+	UploadMaxBytes      int64
+	UploadVideoMaxBytes int64
+	UploadMaxFiles      int
 
 	// Worker settings
 	WorkerHealthAddr        string
@@ -142,7 +143,8 @@ func LoadFromLookup(lookup LookupFunc) (Config, error) {
 		CookieSecure:            strings.EqualFold(getStr("COOKIE_SECURE", "false"), "true"),
 		UploadDir:               getStr("UPLOAD_DIR", "/data/uploads"),
 		UploadMaxBytes:          getInt64("UPLOAD_MAX_BYTES", 5*1024*1024),
-		UploadMaxFiles:          getInt("UPLOAD_MAX_FILES", 3),
+		UploadVideoMaxBytes:     getInt64("UPLOAD_MAX_VIDEO_BYTES", 25*1024*1024),
+		UploadMaxFiles:          getInt("UPLOAD_MAX_FILES", 5),
 		WorkerHealthAddr:        getStr("WORKER_HEALTH_ADDR", "127.0.0.1:8081"),
 		WorkerRoles:             splitCSV(getStr("WORKER_ROLES", "ai,outbox,sla,reaper,telegram")),
 		WorkerAIConcurrency:     getInt("WORKER_AI_CONCURRENCY", 2),
@@ -217,9 +219,10 @@ func (c Config) SafeSummary() map[string]any {
 		"trusted_proxy_cidrs": c.TrustedProxyCIDRs,
 		"session_ttl":         c.SessionTTL.String(),
 		"cookie_secure":       c.CookieSecure,
-		"upload_dir":          c.UploadDir,
-		"upload_max_bytes":    c.UploadMaxBytes,
-		"upload_max_files":    c.UploadMaxFiles,
+		"upload_dir":             c.UploadDir,
+		"upload_max_bytes":       c.UploadMaxBytes,
+		"upload_max_video_bytes": c.UploadVideoMaxBytes,
+		"upload_max_files":       c.UploadMaxFiles,
 		"worker_health_addr":  c.WorkerHealthAddr,
 		"worker_roles":        c.WorkerRoles,
 		"ai_provider":         c.AIProvider,

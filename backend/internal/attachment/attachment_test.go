@@ -281,12 +281,23 @@ func (m *memoryAttachmentStore) GetByID(_ context.Context, reportID, attachmentI
 	return a, nil
 }
 
-func (m *memoryAttachmentStore) DeleteByID(_ context.Context, reportID, attachmentID string) (string, error) {
+func (m *memoryAttachmentStore) DeleteByID(_ context.Context, reportID, attachmentID string, keepOneBefore bool) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	a, ok := m.attachments[attachmentID]
 	if !ok || a.ReportID != reportID {
 		return "", ErrAttachmentNotFound
+	}
+	if keepOneBefore && a.Kind == KindBefore {
+		beforeCount := 0
+		for _, item := range m.attachments {
+			if item.ReportID == reportID && item.Kind == KindBefore {
+				beforeCount++
+			}
+		}
+		if beforeCount <= 1 {
+			return "", ErrLastEvidence
+		}
 	}
 	delete(m.attachments, attachmentID)
 	return a.StorageKey, nil
@@ -1354,6 +1365,221 @@ func TestAttachmentTOCTOUAndAssignmentSourceOfTruthUnit(t *testing.T) {
 		}
 		if got := countFilesInDir(uploadDir); got != filesBefore {
 			t.Fatalf("expected 0 orphan files, got %d", got)
+		}
+	})
+}
+
+var (
+	validMP4Bytes = []byte{
+		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm',
+		0x00, 0x00, 0x02, 0x00, 'i', 's', 'o', 'm', 'm', 'p', '4', '2',
+		0x00, 0x00, 0x00, 0x10, 'm', 'd', 'a', 't', 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+	}
+	validWebMBytes = []byte{
+		0x1A, 0x45, 0xDF, 0xA3, 0x93,
+		0x42, 0x86, 0x81, 0x01,
+		0x42, 0xF7, 0x81, 0x01,
+		0x42, 0xF2, 0x81, 0x04,
+		0x42, 0x82, 0x84, 'w', 'e', 'b', 'm',
+		0x18, 0x53, 0x80, 0x67, 0x84, 0xEC, 0x82, 0x00, 0x00,
+	}
+	invalidMOVBytes = []byte{
+		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'q', 't', ' ', ' ',
+		0x00, 0x00, 0x02, 0x00, 'q', 't', ' ', ' ', 'i', 's', 'o', 'm',
+	}
+	invalidMKVBytes = []byte{
+		0x1A, 0x45, 0xDF, 0xA3, 0x8B,
+		0x42, 0x82, 0x88, 'm', 'a', 't', 'r', 'o', 's', 'k', 'a',
+	}
+	invalidHEICBytes = []byte{
+		0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c',
+		0x00, 0x00, 0x00, 0x00, 'm', 'i', 'f', '1', 'i', 's', 'o', 'm',
+	}
+)
+
+func TestEvidenceVideoAndLastEvidenceGuard(t *testing.T) {
+	t.Run("magic_bytes_detects_mp4_and_webm_and_rejects_mov_mkv_heic", func(t *testing.T) {
+		mimeMP4, extMP4, err := DetectMediaMimeType(validMP4Bytes)
+		if err != nil || mimeMP4 != MimeMP4 || extMP4 != ".mp4" {
+			t.Fatalf("DetectMediaMimeType(MP4) = (%q, %q, %v), want (video/mp4, .mp4, nil)", mimeMP4, extMP4, err)
+		}
+		mimeWebM, extWebM, err := DetectMediaMimeType(validWebMBytes)
+		if err != nil || mimeWebM != MimeWebM || extWebM != ".webm" {
+			t.Fatalf("DetectMediaMimeType(WebM) = (%q, %q, %v), want (video/webm, .webm, nil)", mimeWebM, extWebM, err)
+		}
+		for name, sample := range map[string][]byte{
+			"quicktime_mov": invalidMOVBytes,
+			"matroska_mkv":  invalidMKVBytes,
+			"heic_image":    invalidHEICBytes,
+			"fake_mp4_text": []byte("not-a-real-mp4-video"),
+		} {
+			if gotMime, _, err := DetectMediaMimeType(sample); !errors.Is(err, ErrUnsupportedFileType) {
+				t.Fatalf("%s should fail with ErrUnsupportedFileType, got mime=%q err=%v", name, gotMime, err)
+			}
+		}
+	})
+
+	t.Run("per_type_limits_range_playback_after_photo_only_and_last_evidence_guard", func(t *testing.T) {
+		ctx := context.Background()
+		mem := newMemoryAttachmentStore()
+		uploadDir := t.TempDir()
+		localStore, err := storage.NewLocalStorage(uploadDir)
+		if err != nil {
+			t.Fatalf("NewLocalStorage: %v", err)
+		}
+
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+		authSvc := auth.NewService(mem, clock.RealClock{}, 2*time.Hour)
+		// Image limit = 1024 B, Video limit = 4096 B, maxFiles = 5
+		attSvc := NewService(mem, localStore, 1024, 5).WithVideoMaxBytes(4096)
+		attHandler := NewHandler(attSvc, authSvc, logger)
+
+		mux := http.NewServeMux()
+		attHandler.RegisterRoutes(mux)
+		server := httpx.StandardMiddleware(logger, auth.ValidateCSRFOrigin([]string{"http://localhost:3000"}, mux))
+
+		passHash, _ := bcrypt.GenerateFromPassword([]byte("StrongPass#2026!"), auth.BcryptCost)
+		repUser, _ := mem.CreateUser(ctx, "rep.vid@campus.local", string(passHash), "Pelapor Video", auth.RoleReporter)
+		otherRep, _ := mem.CreateUser(ctx, "rep.other@campus.local", string(passHash), "Pelapor Lain", auth.RoleReporter)
+		techUser, _ := mem.CreateUser(ctx, "tech.vid@campus.local", string(passHash), "Teknisi", auth.RoleTechnician)
+		adminUser, _ := mem.CreateUser(ctx, "adm.vid@campus.local", string(passHash), "Admin", auth.RoleAdmin)
+
+		techID := "tech-vid-1"
+		mem.AddTechnician(techUser.ID, techID, true)
+		reportID := "rep-video-evidence-1"
+		mem.AddReport(ReportAccessInfo{
+			ID:                     reportID,
+			ReporterID:             repUser.ID,
+			AssignedTechnicianID:   &techID,
+			ActiveAssignmentTechID: &techID,
+			Status:                 "IN_PROGRESS",
+		})
+
+		login := func(email string) *http.Cookie {
+			tok, _, _, lErr := authSvc.Login(ctx, email, "StrongPass#2026!", "test", "127.0.0.1")
+			if lErr != nil {
+				t.Fatalf("login(%s): %v", email, lErr)
+			}
+			return &http.Cookie{Name: auth.SessionCookieName, Value: tok}
+		}
+		repCookie := login(repUser.Email)
+		otherCookie := login(otherRep.Email)
+		techCookie := login(techUser.Email)
+		adminCookie := login(adminUser.Email)
+
+		// 1. Photo exceeding imageMaxBytes (1500 B > 1024 B) MUST be rejected even though <= videoMaxBytes (4096 B)
+		oversizedPhoto := append([]byte{}, validJPEGBytes...)
+		oversizedPhoto = append(oversizedPhoto, bytes.Repeat([]byte{0x00}, 1500)...)
+		photoTooBigReq := buildMultipartRequest(t, http.MethodPost, "/api/v1/reports/"+reportID+"/attachments/before", "big.jpg", "image/jpeg", oversizedPhoto, repCookie, nil)
+		photoTooBigRec := httptest.NewRecorder()
+		server.ServeHTTP(photoTooBigRec, photoTooBigReq)
+		if photoTooBigRec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized photo status = %d, want 413 (body=%s)", photoTooBigRec.Code, photoTooBigRec.Body.String())
+		}
+		if got := countFilesInDir(uploadDir); got != 0 {
+			t.Fatalf("expected 0 orphan files after oversized photo, got %d", got)
+		}
+
+		// 2. Video (2048 B > imageMaxBytes 1024 B, <= videoMaxBytes 4096 B) succeeds on field "videos"
+		mediumMP4 := append([]byte{}, validMP4Bytes...)
+		mediumMP4 = append(mediumMP4, bytes.Repeat([]byte{0xAA}, 2000)...)
+		var mp4Body bytes.Buffer
+		mw := multipart.NewWriter(&mp4Body)
+		partHdr := make(textproto.MIMEHeader)
+		partHdr.Set("Content-Disposition", `form-data; name="videos"; filename="bocor.mp4"`)
+		partHdr.Set("Content-Type", "video/mp4")
+		p, _ := mw.CreatePart(partHdr)
+		_, _ = p.Write(mediumMP4)
+		_ = mw.Close()
+
+		vidReq := httptest.NewRequest(http.MethodPost, "/api/v1/reports/"+reportID+"/attachments/before", &mp4Body)
+		vidReq.Header.Set("Content-Type", mw.FormDataContentType())
+		vidReq.Header.Set("Origin", "http://localhost:3000")
+		vidReq.AddCookie(repCookie)
+		vidRec := httptest.NewRecorder()
+		server.ServeHTTP(vidRec, vidReq)
+		if vidRec.Code != http.StatusCreated {
+			t.Fatalf("valid MP4 upload status = %d, want 201 (body=%s)", vidRec.Code, vidRec.Body.String())
+		}
+		var vidResp struct {
+			Data Attachment `json:"data"`
+		}
+		_ = json.Unmarshal(vidRec.Body.Bytes(), &vidResp)
+		if vidResp.Data.MimeType != MimeMP4 {
+			t.Fatalf("mime = %q, want video/mp4", vidResp.Data.MimeType)
+		}
+		mp4AttID := vidResp.Data.ID
+
+		// 3. Video exceeding videoMaxBytes (5000 B > 4096 B) rejected with 413 and leaves no orphan file
+		filesBeforeBigVid := countFilesInDir(uploadDir)
+		hugeWebM := append([]byte{}, validWebMBytes...)
+		hugeWebM = append(hugeWebM, bytes.Repeat([]byte{0xBB}, 5000)...)
+		bigVidReq := buildMultipartRequest(t, http.MethodPost, "/api/v1/reports/"+reportID+"/attachments/before", "huge.webm", "video/webm", hugeWebM, repCookie, nil)
+		bigVidRec := httptest.NewRecorder()
+		server.ServeHTTP(bigVidRec, bigVidReq)
+		if bigVidRec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized video status = %d, want 413 (body=%s)", bigVidRec.Code, bigVidRec.Body.String())
+		}
+		if got := countFilesInDir(uploadDir); got != filesBeforeBigVid {
+			t.Fatalf("orphan file left after oversized video: before=%d after=%d", filesBeforeBigVid, got)
+		}
+
+		// 4. Technician AFTER upload rejects video (photo-only rule)
+		afterVidReq := buildMultipartRequest(t, http.MethodPost, "/api/v1/reports/"+reportID+"/attachments/after", "after.mp4", "video/mp4", validMP4Bytes, techCookie, nil)
+		afterVidRec := httptest.NewRecorder()
+		server.ServeHTTP(afterVidRec, afterVidReq)
+		if afterVidRec.Code != http.StatusBadRequest {
+			t.Fatalf("AFTER video upload status = %d, want 400 (body=%s)", afterVidRec.Code, afterVidRec.Body.String())
+		}
+
+		// 5. Other reporter cannot download video attachment -> 403 FORBIDDEN
+		forbidReq := httptest.NewRequest(http.MethodGet, "/api/v1/reports/"+reportID+"/attachments/"+mp4AttID, nil)
+		forbidReq.AddCookie(otherCookie)
+		forbidRec := httptest.NewRecorder()
+		server.ServeHTTP(forbidRec, forbidReq)
+		if forbidRec.Code != http.StatusForbidden {
+			t.Fatalf("other reporter video download status = %d, want 403", forbidRec.Code)
+		}
+
+		// 6. Admin streams video with HTTP Range request -> 206 Partial Content
+		rangeReq := httptest.NewRequest(http.MethodGet, "/api/v1/reports/"+reportID+"/attachments/"+mp4AttID, nil)
+		rangeReq.Header.Set("Range", "bytes=0-11")
+		rangeReq.AddCookie(adminCookie)
+		rangeRec := httptest.NewRecorder()
+		server.ServeHTTP(rangeRec, rangeReq)
+		if rangeRec.Code != http.StatusPartialContent {
+			t.Fatalf("Range GET video status = %d, want 206", rangeRec.Code)
+		}
+		if !bytes.Equal(rangeRec.Body.Bytes(), mediumMP4[:12]) {
+			t.Fatalf("Range bytes mismatch: got %x, want %x", rangeRec.Body.Bytes(), mediumMP4[:12])
+		}
+
+		// 7. Reporter cannot delete the last remaining BEFORE evidence -> 409 LAST_EVIDENCE
+		delLastReq := httptest.NewRequest(http.MethodDelete, "/api/v1/reports/"+reportID+"/attachments/"+mp4AttID, nil)
+		delLastReq.Header.Set("Origin", "http://localhost:3000")
+		delLastReq.AddCookie(repCookie)
+		delLastRec := httptest.NewRecorder()
+		server.ServeHTTP(delLastRec, delLastReq)
+		if delLastRec.Code != http.StatusConflict {
+			t.Fatalf("deleting last BEFORE evidence status = %d, want 409 (body=%s)", delLastRec.Code, delLastRec.Body.String())
+		}
+
+		// 8. Adding a WebM video allows deleting the first MP4 while keeping >= 1 BEFORE evidence
+		webmReq := buildMultipartRequest(t, http.MethodPost, "/api/v1/reports/"+reportID+"/attachments/before", "rekaman.webm", "video/webm", validWebMBytes, repCookie, nil)
+		webmRec := httptest.NewRecorder()
+		server.ServeHTTP(webmRec, webmReq)
+		if webmRec.Code != http.StatusCreated {
+			t.Fatalf("WebM upload status = %d, want 201", webmRec.Code)
+		}
+
+		delFirstReq := httptest.NewRequest(http.MethodDelete, "/api/v1/reports/"+reportID+"/attachments/"+mp4AttID, nil)
+		delFirstReq.Header.Set("Origin", "http://localhost:3000")
+		delFirstReq.AddCookie(repCookie)
+		delFirstRec := httptest.NewRecorder()
+		server.ServeHTTP(delFirstRec, delFirstReq)
+		if delFirstRec.Code != http.StatusOK {
+			t.Fatalf("deleting 1 of 2 BEFORE evidences status = %d, want 200", delFirstRec.Code)
 		}
 	})
 }

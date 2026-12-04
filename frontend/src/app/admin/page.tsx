@@ -13,17 +13,26 @@ import {
   TechnicianProfile,
 } from "@/lib/api";
 import { TopNavbar } from "@/components/navbar";
+import { CrimsonArcsBackdrop } from "@/components/campus-visuals";
 import {
   AIStatusBadge,
   CategoryBadge,
   formatActorLabel,
   formatAttachmentKindLabel,
   formatCategoryLabel,
+  formatFileSize,
   formatJakartaDate,
   formatStatusLabel,
+  isVideoMimeType,
   PriorityBadge,
   StatusBadge,
 } from "@/components/badges";
+
+function categoryThumbnail(cat?: LocationCategory | null): string {
+  return cat === "PUBLIC_INFRASTRUCTURE"
+    ? "/images/category-infrastructure.jpg"
+    : "/images/category-classroom.jpg";
+}
 
 export default function AdminDashboardPage() {
   const router = useRouter();
@@ -94,7 +103,9 @@ export default function AdminDashboardPage() {
           router.replace("/login");
           return;
         }
-        setErrorMsg(err instanceof Error ? err.message : "Gagal memuat laporan admin.");
+        setErrorMsg(
+          err instanceof Error ? err.message : "Gagal memuat laporan. Silakan segarkan halaman."
+        );
       } finally {
         setLoadingReports(false);
       }
@@ -166,24 +177,26 @@ export default function AdminDashboardPage() {
 
   const summaryCounts = useMemo(() => {
     const counts = {
-      total: totalReports,
       needsReview: 0,
       dispatched: 0,
       inProgress: 0,
       completed: 0,
-      slaBreached: 0,
     };
     for (const r of reports) {
       if (r.status === "NEEDS_REVIEW") counts.needsReview++;
       if (r.status === "DISPATCHED") counts.dispatched++;
       if (r.status === "ASSIGNED" || r.status === "IN_PROGRESS") counts.inProgress++;
       if (r.status === "COMPLETED") counts.completed++;
-      if (r.review_breached || r.response_breached || r.resolution_breached) {
-        counts.slaBreached++;
-      }
     }
     return counts;
-  }, [reports, totalReports]);
+  }, [reports]);
+
+  const applyQuickStatusFilter = (nextStatus: string) => {
+    setActiveSection("reports");
+    setStatusFilter(nextStatus);
+    setPage(1);
+    void loadReports(1, nextStatus, categoryFilter, priorityFilter, searchQuery);
+  };
 
   const handleSaveClassification = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -192,7 +205,7 @@ export default function AdminDashboardPage() {
     setSuccessMsg(null);
 
     if (editReason.trim().length < 3) {
-      setErrorMsg("Alasan penetapan/koreksi klasifikasi wajib diisi minimal 3 karakter.");
+      setErrorMsg("Alasan perubahan klasifikasi minimal 3 karakter.");
       return;
     }
 
@@ -204,7 +217,7 @@ export default function AdminDashboardPage() {
         reason: editReason.trim(),
       });
       setSuccessMsg(
-        `Klasifikasi laporan ${updated.ticket_code} berhasil disimpan (${formatCategoryLabel(updated.location_category)}, prioritas ${updated.priority_score}) dan tercatat di riwayat audit.`
+        `Klasifikasi ${updated.ticket_code} disimpan (${formatCategoryLabel(updated.location_category)}, prioritas ${updated.priority_score}).`
       );
       await loadReportDetail(updated.id);
       await loadReports(page, statusFilter, categoryFilter, priorityFilter, searchQuery);
@@ -212,7 +225,7 @@ export default function AdminDashboardPage() {
       if (err instanceof ApiError) {
         setErrorMsg(err.message);
       } else {
-        setErrorMsg("Gagal menyimpan perubahan klasifikasi.");
+        setErrorMsg("Gagal menyimpan klasifikasi.");
       }
     } finally {
       setSavingClass(false);
@@ -225,7 +238,7 @@ export default function AdminDashboardPage() {
     setSuccessMsg(null);
 
     if ((action === "reject" || action === "reopen") && modReason.trim().length < 3) {
-      setErrorMsg("Alasan wajib diisi minimal 3 karakter untuk menolak atau membuka kembali laporan.");
+      setErrorMsg("Isi alasan minimal 3 karakter sebelum menolak atau membuka ulang laporan.");
       return;
     }
 
@@ -237,17 +250,19 @@ export default function AdminDashboardPage() {
       } else if (action === "reassign") {
         updated = await api.adminReassignReport(
           selectedReport.id,
-          modReason.trim() || "Reassigned oleh Admin"
+          modReason.trim() || "Penugasan dilepas oleh Admin"
         );
       } else {
         updated = await api.adminReopenReport(selectedReport.id, modReason.trim());
       }
       setModReason("");
-      setSuccessMsg(`Status laporan ${updated.ticket_code} berhasil diperbarui menjadi "${formatStatusLabel(updated.status)}".`);
+      setSuccessMsg(
+        `Status ${updated.ticket_code} diperbarui menjadi ${formatStatusLabel(updated.status)}.`
+      );
       await loadReportDetail(updated.id);
       await loadReports(page, statusFilter, categoryFilter, priorityFilter, searchQuery);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal menjalankan aksi laporan.");
+      setErrorMsg(err instanceof Error ? err.message : "Gagal memperbarui status laporan.");
     } finally {
       setSavingMod(false);
     }
@@ -306,7 +321,7 @@ export default function AdminDashboardPage() {
         specialization: nextSpec,
       });
       setSuccessMsg(
-        `Spesialisasi teknisi ${updated.full_name} diubah menjadi ${formatCategoryLabel(updated.specialization)}.`
+        `Spesialisasi ${updated.full_name} diubah menjadi ${formatCategoryLabel(updated.specialization)}.`
       );
       await loadTechnicians();
     } catch (err) {
@@ -316,8 +331,11 @@ export default function AdminDashboardPage() {
 
   if (authChecking || !user) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
-        <div className="rounded-xl border border-slate-200 bg-white px-6 py-4 text-sm text-slate-600 shadow-sm">
+      <main
+        id="konten-utama"
+        className="flex min-h-screen items-center justify-center bg-canvas p-6"
+      >
+        <div className="rounded-2xl border border-line bg-white px-6 py-4 text-sm font-medium text-muted shadow-sm">
           Memuat Dashboard Admin...
         </div>
       </main>
@@ -325,20 +343,96 @@ export default function AdminDashboardPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50">
+    <div className="min-h-screen bg-canvas text-ink">
       <TopNavbar user={user} activeRole="ADMIN" />
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
+      <main id="konten-utama" className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-7">
+        {/* Compact Crimson Triage Header + Actionable Filter Chips */}
+        <section className="on-crimson relative mb-6 overflow-hidden rounded-3xl border border-crimson-dark bg-crimson-dark p-5 text-white shadow-sm sm:p-6">
+          <CrimsonArcsBackdrop />
+
+          <div className="relative flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h1 className="text-xl font-extrabold tracking-tight text-white sm:text-2xl">
+                Panel Pengelolaan Laporan & Teknisi
+              </h1>
+              <p className="mt-0.5 text-xs text-canvas sm:text-sm">
+                Tinjau laporan masuk, periksa foto atau video bukti, dan kelola spesialisasi teknisi.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveSection("reports")}
+                className={`min-h-[44px] rounded-xl px-4 py-2 text-xs font-extrabold transition-colors ${
+                  activeSection === "reports"
+                    ? "bg-canvas text-ink"
+                    : "border border-canvas/70 bg-crimson-deep/70 text-white hover:bg-crimson-deep"
+                }`}
+              >
+                Laporan ({totalReports})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSection("technicians")}
+                className={`min-h-[44px] rounded-xl px-4 py-2 text-xs font-extrabold transition-colors ${
+                  activeSection === "technicians"
+                    ? "bg-canvas text-ink"
+                    : "border border-canvas/70 bg-crimson-deep/70 text-white hover:bg-crimson-deep"
+                }`}
+              >
+                Teknisi ({totalTechs})
+              </button>
+            </div>
+          </div>
+
+          {/* Interactive Status Filter Row (every chip triggers a real filter) */}
+          <div className="relative mt-4 flex flex-wrap gap-2">
+            {[
+              { label: "Semua", status: "", count: totalReports },
+              { label: "Perlu Ditinjau", status: "NEEDS_REVIEW", count: summaryCounts.needsReview },
+              { label: "Menunggu Teknisi", status: "DISPATCHED", count: summaryCounts.dispatched },
+              { label: "Dikerjakan", status: "IN_PROGRESS", count: summaryCounts.inProgress },
+              { label: "Selesai", status: "COMPLETED", count: summaryCounts.completed },
+            ].map((chip) => {
+              const selected = activeSection === "reports" && statusFilter === chip.status;
+              return (
+                <button
+                  key={chip.label}
+                  type="button"
+                  onClick={() => applyQuickStatusFilter(chip.status)}
+                  className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                    selected
+                      ? "bg-ink text-white"
+                      : "bg-white/95 text-ink hover:bg-cream"
+                  }`}
+                >
+                  <span>{chip.label}</span>
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 text-[11px] font-extrabold ${
+                      selected ? "bg-crimson text-white" : "bg-stonewarm text-ink"
+                    }`}
+                  >
+                    {chip.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
         {errorMsg && (
           <div
             role="alert"
-            className="mb-6 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+            className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-crimson bg-blush px-4 py-3 text-xs font-semibold text-crimson-dark"
           >
             <span>{errorMsg}</span>
             <button
               type="button"
+              aria-label="Tutup pesan kesalahan"
               onClick={() => setErrorMsg(null)}
-              className="ml-4 font-bold text-red-900"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg font-bold text-crimson-dark hover:bg-white/60"
             >
               ✕
             </button>
@@ -348,153 +442,108 @@ export default function AdminDashboardPage() {
         {successMsg && (
           <div
             role="status"
-            className="mb-6 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-900"
+            className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-[#10B981] bg-[#D1FAE5] px-4 py-3 text-xs font-semibold text-[#065F46]"
           >
             <span>{successMsg}</span>
             <button
               type="button"
+              aria-label="Tutup pesan berhasil"
               onClick={() => setSuccessMsg(null)}
-              className="ml-4 font-bold text-emerald-900"
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg font-bold text-[#065F46] hover:bg-black/5"
             >
               ✕
             </button>
           </div>
         )}
 
-        {/* Summary Cards */}
-        <section className="mb-6 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="text-xs font-semibold uppercase text-slate-500">Total Laporan</div>
-            <div className="mt-1 text-2xl font-bold text-slate-900">{summaryCounts.total}</div>
-          </div>
-          <div
-            onClick={() => {
-              setActiveSection("reports");
-              setStatusFilter("NEEDS_REVIEW");
-              void loadReports(1, "NEEDS_REVIEW", categoryFilter, priorityFilter, searchQuery);
-            }}
-            className="cursor-pointer rounded-2xl border border-amber-300 bg-amber-50/70 p-4 shadow-sm hover:bg-amber-100/70"
-          >
-            <div className="text-xs font-semibold uppercase text-amber-900">
-              Perlu Ditinjau
-            </div>
-            <div className="mt-1 text-2xl font-bold text-amber-900">
-              {summaryCounts.needsReview}
-            </div>
-          </div>
-          <div className="rounded-2xl border border-blue-200 bg-white p-4 shadow-sm">
-            <div className="text-xs font-semibold uppercase text-blue-800">Menunggu Teknisi</div>
-            <div className="mt-1 text-2xl font-bold text-blue-900">
-              {summaryCounts.dispatched}
-            </div>
-          </div>
-          <div className="rounded-2xl border border-purple-200 bg-white p-4 shadow-sm">
-            <div className="text-xs font-semibold uppercase text-purple-800">
-              Sedang Dikerjakan
-            </div>
-            <div className="mt-1 text-2xl font-bold text-purple-900">
-              {summaryCounts.inProgress}
-            </div>
-          </div>
-          <div className="rounded-2xl border border-emerald-200 bg-white p-4 shadow-sm">
-            <div className="text-xs font-semibold uppercase text-emerald-800">Selesai</div>
-            <div className="mt-1 text-2xl font-bold text-emerald-900">
-              {summaryCounts.completed}
-            </div>
-          </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="text-xs font-semibold uppercase text-slate-500">Total Teknisi</div>
-            <div className="mt-1 text-2xl font-bold text-slate-900">{totalTechs}</div>
-          </div>
-        </section>
-
-        {/* Navigation Tabs */}
-        <div className="mb-6 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveSection("reports")}
-            className={`rounded-xl px-4 py-2 text-xs font-bold ${
-              activeSection === "reports"
-                ? "bg-slate-900 text-white"
-                : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-            }`}
-          >
-            Kelola Laporan ({totalReports})
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setActiveSection("reports");
-              setStatusFilter("NEEDS_REVIEW");
-              void loadReports(1, "NEEDS_REVIEW", categoryFilter, priorityFilter, searchQuery);
-            }}
-            className={`rounded-xl px-4 py-2 text-xs font-bold ${
-              activeSection === "reports" && statusFilter === "NEEDS_REVIEW"
-                ? "bg-amber-600 text-white"
-                : "border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
-            }`}
-          >
-            Perlu Ditinjau
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveSection("technicians")}
-            className={`rounded-xl px-4 py-2 text-xs font-bold ${
-              activeSection === "technicians"
-                ? "bg-slate-900 text-white"
-                : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-            }`}
-          >
-            Kelola Teknisi ({totalTechs})
-          </button>
-        </div>
-
         {activeSection === "technicians" ? (
-          <div className="grid gap-8 lg:grid-cols-12">
-            {/* Create Technician Form */}
+          <div className="grid gap-7 lg:grid-cols-12">
+            {/* Create Technician Form with Visual Specialization Cards */}
             <section className="lg:col-span-5">
-              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                <h2 className="text-base font-bold text-slate-900">
-                  Tambah Teknisi Baru
-                </h2>
-                <p className="mt-1 text-xs text-slate-500">
-                  Daftarkan profil teknisi beserta spesialisasinya. Teknisi berinteraksi dengan sistem
-                  melalui Telegram Bot sesuai spesialisasi masing-masing.
+              <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
+                <h2 className="text-base font-extrabold text-ink">Tambah Teknisi</h2>
+                <p className="mt-1 text-xs text-muted">
+                  Teknisi menerima dan memperbarui tugas melalui Telegram Bot sesuai spesialisasi.
                 </p>
 
                 <form onSubmit={(e) => void handleCreateTechnician(e)} className="mt-4 space-y-4">
                   <div>
-                    <label className="block text-xs font-semibold uppercase text-slate-700">
+                    <label htmlFor="tech_full_name" className="block text-xs font-extrabold text-ink">
                       Nama Lengkap Teknisi *
                     </label>
                     <input
+                      id="tech_full_name"
                       type="text"
                       required
                       value={newTechName}
                       onChange={(e) => setNewTechName(e.target.value)}
-                      placeholder="Contoh: Hendra Wijaya"
-                      className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                      placeholder="Ketik nama lengkap teknisi"
+                      className="mt-1.5 block min-h-[46px] w-full rounded-xl border border-fieldline bg-cream px-3.5 py-2.5 text-sm text-ink placeholder:text-muted focus:border-crimson focus:bg-white focus:outline-none"
                     />
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-semibold uppercase text-slate-700">
-                      Spesialisasi *
-                    </label>
-                    <select
-                      value={newTechSpec}
-                      onChange={(e) => setNewTechSpec(e.target.value as LocationCategory)}
-                      className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900"
-                    >
-                      <option value="CLASSROOM">Fasilitas Ruang Kelas</option>
-                      <option value="PUBLIC_INFRASTRUCTURE">Infrastruktur Umum</option>
-                    </select>
-                  </div>
+                  <fieldset>
+                    <legend className="text-xs font-extrabold text-ink">Spesialisasi *</legend>
+                    <div className="mt-2 grid grid-cols-2 gap-2.5">
+                      {(
+                        [
+                          {
+                            value: "CLASSROOM" as const,
+                            title: "Ruang Kelas",
+                            img: "/images/category-classroom.jpg",
+                            alt: "Spesialisasi fasilitas ruang kelas",
+                          },
+                          {
+                            value: "PUBLIC_INFRASTRUCTURE" as const,
+                            title: "Infrastruktur",
+                            img: "/images/category-infrastructure.jpg",
+                            alt: "Spesialisasi infrastruktur umum",
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const active = newTechSpec === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => setNewTechSpec(opt.value)}
+                            className={`flex flex-col overflow-hidden rounded-2xl border-2 p-2 text-left transition-colors ${
+                              active
+                                ? "border-crimson bg-blush/50"
+                                : "border-line bg-cream/60 hover:border-fieldline"
+                            }`}
+                          >
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={opt.img}
+                              alt={opt.alt}
+                              width={1200}
+                              height={896}
+                              loading="lazy"
+                              className="aspect-[16/9] w-full rounded-xl object-cover"
+                            />
+                            <div className="mt-2 flex items-center justify-between px-0.5">
+                              <span className="text-xs font-extrabold text-ink">{opt.title}</span>
+                              {active && (
+                                <span
+                                  aria-hidden="true"
+                                  className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-crimson text-[10px] font-bold text-white"
+                                >
+                                  ✓
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
 
                   <button
                     type="submit"
                     disabled={creatingTech}
-                    className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                    className="min-h-[48px] w-full rounded-xl bg-crimson px-4 py-3 text-sm font-extrabold text-white transition-colors hover:bg-crimson-dark disabled:opacity-50"
                   >
                     {creatingTech ? "Menyimpan..." : "Simpan Teknisi"}
                   </button>
@@ -504,58 +553,74 @@ export default function AdminDashboardPage() {
 
             {/* Technician List */}
             <section className="lg:col-span-7">
-              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                <div className="flex items-center justify-between border-b border-slate-200 pb-4">
-                  <h2 className="text-base font-bold text-slate-900">
-                    Daftar Teknisi Terdaftar ({totalTechs})
+              <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
+                <div className="flex items-center justify-between border-b border-line pb-4">
+                  <h2 className="text-base font-extrabold text-ink">
+                    Daftar Teknisi ({totalTechs})
                   </h2>
                   <button
                     type="button"
                     onClick={() => void loadTechnicians()}
                     disabled={loadingTechs}
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3.5 py-2 text-xs font-bold text-ink hover:bg-stonewarm disabled:opacity-50"
                   >
                     {loadingTechs ? "Memuat..." : "Segarkan"}
                   </button>
                 </div>
 
                 <div className="mt-4 space-y-3">
-                  {technicians.length === 0 ? (
-                    <div className="py-8 text-center text-sm text-slate-500">
-                      Belum ada teknisi terdaftar.
+                  {loadingTechs && technicians.length === 0 ? (
+                    <div className="py-8 text-center text-sm font-medium text-muted">
+                      Memuat daftar teknisi...
+                    </div>
+                  ) : technicians.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-fieldline px-4 py-8 text-center">
+                      <p className="text-sm font-bold text-ink">Belum ada teknisi terdaftar</p>
+                      <p className="mt-1 text-xs text-muted">
+                        Tambahkan teknisi baru melalui formulir di samping.
+                      </p>
                     </div>
                   ) : (
                     technicians.map((tech) => (
                       <div
                         key={tech.id}
-                        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-4"
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-cream/40 p-4"
                       >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-bold text-slate-900">
-                              {tech.full_name}
-                            </span>
-                            <span
-                              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                                tech.is_active
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-red-100 text-red-800"
-                              }`}
-                            >
-                              {tech.is_active ? "Aktif" : "Nonaktif"}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-xs text-slate-500">
-                            Terhubung melalui Telegram Bot
-                          </div>
-                          <div className="mt-2">
-                            <CategoryBadge category={tech.specialization} />
+                        <div className="flex items-center gap-3">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={categoryThumbnail(tech.specialization)}
+                            alt=""
+                            width={120}
+                            height={90}
+                            loading="lazy"
+                            className="h-14 w-14 shrink-0 rounded-xl border border-line object-cover"
+                          />
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-extrabold text-ink">
+                                {tech.full_name}
+                              </span>
+                              <span
+                                className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold ${
+                                  tech.is_active
+                                    ? "border-[#10B981] bg-[#D1FAE5] text-[#065F46]"
+                                    : "border-crimson bg-blush text-crimson-dark"
+                                }`}
+                              >
+                                {tech.is_active ? "Aktif" : "Nonaktif"}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-xs text-muted">Kanal Telegram Bot</div>
+                            <div className="mt-1.5">
+                              <CategoryBadge category={tech.specialization} />
+                            </div>
                           </div>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
                           <select
-                            aria-label="Ubah Spesialisasi Teknisi"
+                            aria-label={`Ubah spesialisasi ${tech.full_name}`}
                             value={tech.specialization}
                             onChange={(e) =>
                               void handleChangeTechSpecialization(
@@ -563,18 +628,18 @@ export default function AdminDashboardPage() {
                                 e.target.value as LocationCategory
                               )
                             }
-                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
+                            className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3 py-2 text-xs font-semibold text-ink"
                           >
-                            <option value="CLASSROOM">Fasilitas Ruang Kelas</option>
+                            <option value="CLASSROOM">Ruang Kelas</option>
                             <option value="PUBLIC_INFRASTRUCTURE">Infrastruktur Umum</option>
                           </select>
                           <button
                             type="button"
                             onClick={() => void handleToggleTechActive(tech)}
-                            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                            className={`min-h-[44px] rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors ${
                               tech.is_active
-                                ? "border-red-300 bg-red-50 text-red-800 hover:bg-red-100"
-                                : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                                ? "border-crimson bg-blush text-crimson-dark hover:bg-crimson hover:text-white"
+                                : "border-[#10B981] bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]"
                             }`}
                           >
                             {tech.is_active ? "Nonaktifkan" : "Aktifkan"}
@@ -588,13 +653,13 @@ export default function AdminDashboardPage() {
             </section>
           </div>
         ) : (
-          <div className="grid gap-8 lg:grid-cols-12">
-            {/* Left Column: Reports Filter & Table/List */}
+          <div className="grid gap-7 lg:grid-cols-12">
+            {/* Left Column: Reports Filter & Visual List */}
             <section className="lg:col-span-6">
-              <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4">
-                  <h2 className="text-base font-bold text-slate-900">
-                    Daftar Seluruh Laporan ({totalReports})
+              <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
+                  <h2 className="text-base font-extrabold text-ink">
+                    Daftar Laporan ({totalReports})
                   </h2>
                   <button
                     type="button"
@@ -608,184 +673,227 @@ export default function AdminDashboardPage() {
                       )
                     }
                     disabled={loadingReports}
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3.5 py-2 text-xs font-bold text-ink hover:bg-stonewarm disabled:opacity-50"
                   >
                     {loadingReports ? "Memuat..." : "Segarkan"}
                   </button>
                 </div>
 
-                {/* Filter Controls */}
-                <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setSearchQuery(val);
-                      setPage(1);
-                      void loadReports(1, statusFilter, categoryFilter, priorityFilter, val);
-                    }}
-                    placeholder="Cari deskripsi / lokasi / ringkasan..."
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 sm:col-span-2"
-                  />
-                  <select
-                    aria-label="Filter Status"
-                    value={statusFilter}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setStatusFilter(val);
-                      setPage(1);
-                      void loadReports(1, val, categoryFilter, priorityFilter, searchQuery);
-                    }}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                  >
-                    <option value="">Semua Status</option>
-                    <option value="SUBMITTED">Terkirim</option>
-                    <option value="NEEDS_REVIEW">Perlu Ditinjau</option>
-                    <option value="DISPATCHED">Menunggu Teknisi</option>
-                    <option value="ASSIGNED">Ditugaskan</option>
-                    <option value="IN_PROGRESS">Sedang Dikerjakan</option>
-                    <option value="COMPLETED">Selesai</option>
-                    <option value="REJECTED">Ditolak</option>
-                  </select>
+                {/* Filter Controls with Explicit Labels */}
+                <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div className="sm:col-span-3">
+                    <label htmlFor="admin_search" className="block text-xs font-bold text-ink">
+                      Pencarian
+                    </label>
+                    <input
+                      id="admin_search"
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSearchQuery(val);
+                        setPage(1);
+                        void loadReports(1, statusFilter, categoryFilter, priorityFilter, val);
+                      }}
+                      placeholder="Cari deskripsi, gedung, atau tiket..."
+                      className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-3.5 py-2 text-xs text-ink placeholder:text-muted focus:border-crimson focus:bg-white focus:outline-none"
+                    />
+                  </div>
 
-                  <select
-                    aria-label="Filter Kategori"
-                    value={categoryFilter}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setCategoryFilter(val);
-                      setPage(1);
-                      void loadReports(1, statusFilter, val, priorityFilter, searchQuery);
-                    }}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800"
-                  >
-                    <option value="">Semua Kategori</option>
-                    <option value="CLASSROOM">Fasilitas Ruang Kelas</option>
-                    <option value="PUBLIC_INFRASTRUCTURE">Infrastruktur Umum</option>
-                  </select>
+                  <div>
+                    <label htmlFor="filter_status" className="block text-xs font-bold text-ink">
+                      Status
+                    </label>
+                    <select
+                      id="filter_status"
+                      value={statusFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setStatusFilter(val);
+                        setPage(1);
+                        void loadReports(1, val, categoryFilter, priorityFilter, searchQuery);
+                      }}
+                      className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-2.5 py-2 text-xs font-semibold text-ink"
+                    >
+                      <option value="">Semua Status</option>
+                      <option value="SUBMITTED">Terkirim</option>
+                      <option value="NEEDS_REVIEW">Perlu Ditinjau</option>
+                      <option value="DISPATCHED">Menunggu Teknisi</option>
+                      <option value="ASSIGNED">Ditugaskan</option>
+                      <option value="IN_PROGRESS">Dikerjakan</option>
+                      <option value="COMPLETED">Selesai</option>
+                      <option value="REJECTED">Ditolak</option>
+                    </select>
+                  </div>
 
-                  <select
-                    aria-label="Filter Prioritas"
-                    value={priorityFilter}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setPriorityFilter(val);
-                      setPage(1);
-                      void loadReports(1, statusFilter, categoryFilter, val, searchQuery);
-                    }}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 sm:col-span-2"
-                  >
-                    <option value="">Semua Prioritas</option>
-                    <option value="5">Kritis</option>
-                    <option value="4">Tinggi</option>
-                    <option value="3">Sedang</option>
-                    <option value="2">Rendah</option>
-                    <option value="1">Sangat Rendah</option>
-                  </select>
+                  <div>
+                    <label htmlFor="filter_category" className="block text-xs font-bold text-ink">
+                      Area
+                    </label>
+                    <select
+                      id="filter_category"
+                      value={categoryFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCategoryFilter(val);
+                        setPage(1);
+                        void loadReports(1, statusFilter, val, priorityFilter, searchQuery);
+                      }}
+                      className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-2.5 py-2 text-xs font-semibold text-ink"
+                    >
+                      <option value="">Semua Area</option>
+                      <option value="CLASSROOM">Ruang Kelas</option>
+                      <option value="PUBLIC_INFRASTRUCTURE">Infrastruktur Umum</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="filter_priority" className="block text-xs font-bold text-ink">
+                      Prioritas
+                    </label>
+                    <select
+                      id="filter_priority"
+                      value={priorityFilter}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPriorityFilter(val);
+                        setPage(1);
+                        void loadReports(1, statusFilter, categoryFilter, val, searchQuery);
+                      }}
+                      className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-2.5 py-2 text-xs font-semibold text-ink"
+                    >
+                      <option value="">Semua</option>
+                      <option value="5">5: Kritis</option>
+                      <option value="4">4: Tinggi</option>
+                      <option value="3">3: Sedang</option>
+                      <option value="2">2: Rendah</option>
+                      <option value="1">1: Sangat Rendah</option>
+                    </select>
+                  </div>
                 </div>
 
                 {/* Reports List */}
                 <div className="mt-4 space-y-3">
-                  {reports.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-slate-300 py-10 text-center text-sm text-slate-500">
-                      Tidak ada laporan yang cocok dengan filter saat ini.
+                  {loadingReports && reports.length === 0 ? (
+                    <div className="py-8 text-center text-sm font-medium text-muted">
+                      Memuat daftar laporan...
+                    </div>
+                  ) : reports.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-fieldline px-4 py-9 text-center">
+                      <p className="text-sm font-bold text-ink">
+                        Tidak ada laporan yang cocok dengan filter
+                      </p>
+                      <p className="mt-1 text-xs text-muted">
+                        Reset pencarian atau pilih status lainnya untuk melihat laporan masuk.
+                      </p>
                     </div>
                   ) : (
                     reports.map((rep) => (
-                      <div
+                      <button
                         key={rep.id}
+                        type="button"
                         onClick={() => void loadReportDetail(rep.id)}
-                        className={`cursor-pointer rounded-xl border p-4 transition hover:border-slate-400 ${
+                        className={`flex w-full items-start gap-3.5 rounded-2xl border-2 p-3.5 text-left transition-colors ${
                           selectedReport?.id === rep.id
-                            ? "border-slate-900 bg-slate-50"
-                            : "border-slate-200 bg-white"
+                            ? "border-crimson bg-blush/35"
+                            : "border-line bg-white hover:border-fieldline"
                         }`}
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs font-bold text-slate-900">
-                              {rep.ticket_code}
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={categoryThumbnail(rep.location_category)}
+                          alt=""
+                          width={160}
+                          height={120}
+                          loading="lazy"
+                          className="h-16 w-16 shrink-0 rounded-xl border border-line object-cover"
+                        />
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-xs font-extrabold text-ink">
+                                {rep.ticket_code}
+                              </span>
+                              <StatusBadge status={rep.status} />
+                              <AIStatusBadge status={rep.ai_status} />
+                            </div>
+                            <span className="text-[11px] text-muted">
+                              {formatJakartaDate(rep.created_at)}
                             </span>
-                            <StatusBadge status={rep.status} />
-                            <AIStatusBadge status={rep.ai_status} />
                           </div>
-                          <span className="text-xs text-slate-500">
-                            {formatJakartaDate(rep.created_at)}
-                          </span>
-                        </div>
 
-                        <p className="mt-2 line-clamp-2 text-sm text-slate-800">
-                          {rep.description}
-                        </p>
+                          <p className="mt-1.5 line-clamp-2 text-sm font-medium text-ink">
+                            {rep.description}
+                          </p>
 
-                        <div className="mt-3 flex flex-wrap items-center gap-2">
-                          <CategoryBadge category={rep.location_category} />
-                          <PriorityBadge
-                            score={rep.priority_score}
-                            source={rep.priority_source}
-                          />
-                          {rep.assignee && (
-                            <span className="rounded bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-800">
-                              🛠️ {rep.assignee.full_name}
-                            </span>
-                          )}
+                          <div className="mt-2 flex flex-wrap items-center gap-2">
+                            <CategoryBadge category={rep.location_category} />
+                            <PriorityBadge
+                              score={rep.priority_score}
+                              source={rep.priority_source}
+                            />
+                            {rep.assignee && (
+                              <span className="rounded-lg bg-stonewarm px-2 py-0.5 text-xs font-semibold text-ink">
+                                Teknisi: {rep.assignee.full_name}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                      </div>
+                      </button>
                     ))
                   )}
                 </div>
               </div>
             </section>
 
-            {/* Right Column: Report Detail, Manual/Override Classification Form, & Audit Trail */}
+            {/* Right Column: Report Detail, Manual Classification, Moderation & Audit */}
             <section className="lg:col-span-6">
               {!selectedReport ? (
-                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500">
-                  Pilih salah satu laporan di sebelah kiri untuk melihat detail, foto, lokasi,
-                  mengoreksi klasifikasi, atau memeriksa riwayat perubahan.
+                <div className="rounded-3xl border border-dashed border-fieldline bg-white p-10 text-center">
+                  <p className="text-sm font-extrabold text-ink">Pilih satu laporan di kiri</p>
+                  <p className="mt-1 text-xs text-muted">
+                    Detail bukti foto/video, pengaturan prioritas, dan riwayat status akan tampil di
+                    panel ini.
+                  </p>
                 </div>
               ) : (
-                <div className="space-y-6">
-                  <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-4">
+                <div className="space-y-5">
+                  <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-4">
                       <div>
-                        <div className="flex items-center gap-2">
-                          <h2 className="text-base font-bold text-slate-900">
-                            Detail Laporan {selectedReport.ticket_code}
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-base font-extrabold text-ink">
+                            Detail {selectedReport.ticket_code}
                           </h2>
                           <StatusBadge status={selectedReport.status} />
                           <AIStatusBadge status={selectedReport.ai_status} />
                         </div>
-                        <p className="mt-0.5 text-xs text-slate-500">
-                          Dibuat: {formatJakartaDate(selectedReport.created_at)}
+                        <p className="mt-0.5 text-xs text-muted">
+                          Dibuat {formatJakartaDate(selectedReport.created_at)}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => void loadReportDetail(selectedReport.id)}
                         disabled={loadingDetail}
-                        className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3.5 py-2 text-xs font-bold text-ink hover:bg-stonewarm disabled:opacity-50"
                       >
-                        {loadingDetail ? "Memuat..." : "Segarkan Detail"}
+                        {loadingDetail ? "Memuat..." : "Segarkan"}
                       </button>
                     </div>
 
                     <div className="mt-4 space-y-4 text-sm">
                       <div>
-                        <div className="text-xs font-semibold uppercase text-slate-500">
-                          Deskripsi Kerusakan
-                        </div>
-                        <p className="mt-1 whitespace-pre-line text-slate-900">
+                        <div className="text-xs font-bold text-muted">Deskripsi Kerusakan</div>
+                        <p className="mt-1 whitespace-pre-line text-ink">
                           {selectedReport.description}
                         </p>
                       </div>
 
-                      <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
+                      <div className="grid gap-3 rounded-2xl border border-line bg-cream/70 p-4 sm:grid-cols-2">
                         <div>
-                          <div className="text-xs font-semibold uppercase text-slate-500">
-                            Klasifikasi Aktif
-                          </div>
+                          <div className="text-xs font-bold text-muted">Klasifikasi Aktif</div>
                           <div className="mt-1.5 flex flex-wrap gap-1.5">
                             <CategoryBadge category={selectedReport.location_category} />
                             <PriorityBadge
@@ -794,22 +902,22 @@ export default function AdminDashboardPage() {
                             />
                           </div>
                           {selectedReport.damage_summary && (
-                            <p className="mt-2 text-xs text-slate-700">
-                              <strong>Ringkasan:</strong> {selectedReport.damage_summary}
+                            <p className="mt-2 text-xs text-ink">
+                              <span className="font-bold">Ringkasan:</span>{" "}
+                              {selectedReport.damage_summary}
                             </p>
                           )}
                           {selectedReport.priority_reason && (
-                            <p className="mt-1 text-xs text-slate-600">
-                              <strong>Alasan Prioritas:</strong> {selectedReport.priority_reason}
+                            <p className="mt-1 text-xs text-muted">
+                              <span className="font-bold text-ink">Alasan:</span>{" "}
+                              {selectedReport.priority_reason}
                             </p>
                           )}
                         </div>
 
                         <div>
-                          <div className="text-xs font-semibold uppercase text-slate-500">
-                            Lokasi & SLA
-                          </div>
-                          <p className="mt-1 text-xs text-slate-800">
+                          <div className="text-xs font-bold text-muted">Lokasi & Target Waktu</div>
+                          <p className="mt-1 text-xs font-semibold text-ink">
                             {selectedReport.location.note || "Tanpa catatan lokasi"}
                           </p>
                           {selectedReport.location.maps_url ? (
@@ -817,21 +925,21 @@ export default function AdminDashboardPage() {
                               href={selectedReport.location.maps_url}
                               target="_blank"
                               rel="noreferrer"
-                              className="mt-1 inline-block text-xs font-semibold text-blue-700 underline"
+                              className="mt-1 inline-block text-xs font-extrabold text-crimson underline hover:text-crimson-dark"
                             >
-                              Lihat di Google Maps ↗
+                              Lihat titik lokasi di Google Maps
                             </a>
                           ) : (
-                            <p className="mt-1 text-xs text-slate-500">
-                              Koordinat GPS tidak tersedia (menggunakan catatan lokasi manual)
+                            <p className="mt-1 text-xs text-muted">
+                              Tanpa koordinat GPS (catatan lokasi manual)
                             </p>
                           )}
-                          <div className="mt-2 text-xs text-slate-700">
-                            <strong>Batas Respons:</strong>{" "}
+                          <div className="mt-2 text-xs text-ink">
+                            <span className="font-bold">Batas Respons:</span>{" "}
                             {formatJakartaDate(selectedReport.sla.response_due_at)}
                           </div>
-                          <div className="text-xs text-slate-700">
-                            <strong>Batas Penyelesaian:</strong>{" "}
+                          <div className="text-xs text-ink">
+                            <span className="font-bold">Batas Selesai:</span>{" "}
                             {formatJakartaDate(selectedReport.sla.resolution_due_at)}
                           </div>
                         </div>
@@ -839,68 +947,108 @@ export default function AdminDashboardPage() {
 
                       {/* Attachments */}
                       <div>
-                        <div className="text-xs font-semibold uppercase text-slate-500">
-                          Foto Lampiran ({selectedReport.attachments?.length || 0})
+                        <div className="text-xs font-bold text-muted">
+                          Bukti Lampiran ({selectedReport.attachments?.length || 0})
                         </div>
                         {!selectedReport.attachments ||
                         selectedReport.attachments.length === 0 ? (
-                          <p className="mt-1 text-xs text-slate-500">Belum ada foto lampiran.</p>
+                          <p className="mt-1 text-xs text-muted">Belum ada bukti lampiran.</p>
                         ) : (
                           <div className="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-3">
-                            {selectedReport.attachments.map((att) => (
-                              <a
-                                key={att.id}
-                                href={att.url}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="overflow-hidden rounded-xl border border-slate-200 bg-slate-100"
-                              >
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={att.url}
-                                  alt={att.original_filename || att.kind}
-                                  className="h-24 w-full object-cover"
-                                />
-                                <div className="flex items-center justify-between bg-white px-2 py-1 text-[10px]">
-                                  <span className="font-bold text-slate-800">{formatAttachmentKindLabel(att.kind)}</span>
-                                  <span className="text-slate-500">
-                                    {Math.round(att.size_bytes / 1024)} KB
-                                  </span>
+                            {selectedReport.attachments.map((att) =>
+                              isVideoMimeType(att.mime_type) ? (
+                                <div
+                                  key={att.id}
+                                  className="col-span-2 overflow-hidden rounded-2xl border border-line bg-ink"
+                                >
+                                  <video
+                                    src={att.url}
+                                    controls
+                                    preload="metadata"
+                                    playsInline
+                                    width={480}
+                                    height={270}
+                                    className="aspect-video max-h-56 w-full bg-ink object-contain"
+                                  />
+                                  <div className="flex flex-wrap items-center justify-between gap-2 bg-white px-3 py-2 text-xs">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-bold text-ink">
+                                        Video · {formatAttachmentKindLabel(att.kind)}
+                                      </span>
+                                      <span className="text-muted">
+                                        {formatFileSize(att.size_bytes)}
+                                      </span>
+                                    </div>
+                                    <a
+                                      href={att.url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="font-bold text-crimson underline hover:text-crimson-dark"
+                                    >
+                                      Buka penuh
+                                    </a>
+                                  </div>
                                 </div>
-                              </a>
-                            ))}
+                              ) : (
+                                <a
+                                  key={att.id}
+                                  href={att.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="overflow-hidden rounded-2xl border border-line bg-cream"
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={att.url}
+                                    alt={att.original_filename || att.kind}
+                                    width={320}
+                                    height={192}
+                                    className="h-24 w-full object-cover"
+                                  />
+                                  <div className="flex items-center justify-between bg-white px-2.5 py-1.5 text-[11px]">
+                                    <span className="font-bold text-ink">
+                                      {formatAttachmentKindLabel(att.kind)}
+                                    </span>
+                                    <span className="text-muted">
+                                      {formatFileSize(att.size_bytes)}
+                                    </span>
+                                  </div>
+                                </a>
+                              )
+                            )}
                           </div>
                         )}
                       </div>
                     </div>
                   </div>
 
-                  {/* Manual Classification / AI Override Form ([D-25]) */}
+                  {/* Manual Classification / AI Override Form */}
                   {selectedReport.status !== "COMPLETED" &&
                     selectedReport.status !== "REJECTED" && (
-                      <div className="rounded-2xl border border-indigo-200 bg-white p-6 shadow-sm">
-                        <h3 className="text-sm font-bold text-slate-900">
-                          Ubah Kategori & Prioritas
+                      <div className="rounded-3xl border border-crimson/35 bg-white p-5 shadow-sm sm:p-6">
+                        <h3 className="text-sm font-extrabold text-ink">
+                          Tetapkan Kategori & Prioritas
                         </h3>
-                        <p className="mt-1 text-xs text-slate-500">
-                          Setiap perubahan wajib disertai alasan dan akan tercatat di riwayat audit.
-                        </p>
 
                         <form
                           onSubmit={(e) => void handleSaveClassification(e)}
-                          className="mt-4 space-y-3"
+                          className="mt-3 space-y-3"
                         >
                           <div className="grid gap-3 sm:grid-cols-2">
                             <div>
-                              <label className="block text-xs font-semibold uppercase text-slate-700">
-                                Kategori *
+                              <label
+                                htmlFor="edit_category"
+                                className="block text-xs font-bold text-ink"
+                              >
+                                Area *
                               </label>
                               <select
+                                id="edit_category"
                                 value={editCategory}
                                 onChange={(e) =>
                                   setEditCategory(e.target.value as LocationCategory)
                                 }
-                                className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                                className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-3 py-2 text-xs font-semibold text-ink"
                               >
                                 <option value="CLASSROOM">Fasilitas Ruang Kelas</option>
                                 <option value="PUBLIC_INFRASTRUCTURE">Infrastruktur Umum</option>
@@ -908,65 +1056,75 @@ export default function AdminDashboardPage() {
                             </div>
 
                             <div>
-                              <label className="block text-xs font-semibold uppercase text-slate-700">
+                              <label
+                                htmlFor="edit_priority"
+                                className="block text-xs font-bold text-ink"
+                              >
                                 Prioritas *
                               </label>
                               <select
+                                id="edit_priority"
                                 value={editPriority}
                                 onChange={(e) => setEditPriority(Number(e.target.value))}
-                                className="mt-1 block w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                                className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-3 py-2 text-xs font-semibold text-ink"
                               >
-                                <option value={5}>5 — Kritis (Respons &lt; 15m)</option>
-                                <option value={4}>4 — Tinggi (Respons &lt; 1h)</option>
-                                <option value={3}>3 — Sedang (Respons &lt; 4h)</option>
-                                <option value={2}>2 — Rendah (Respons &lt; 12h)</option>
-                                <option value={1}>1 — Sangat Rendah (Respons &lt; 12h)</option>
+                                <option value={5}>5: Kritis (Respons &lt; 15m)</option>
+                                <option value={4}>4: Tinggi (Respons &lt; 1h)</option>
+                                <option value={3}>3: Sedang (Respons &lt; 4h)</option>
+                                <option value={2}>2: Rendah (Respons &lt; 12h)</option>
+                                <option value={1}>1: Sangat Rendah (Respons &lt; 12h)</option>
                               </select>
                             </div>
                           </div>
 
                           <div>
-                            <label className="block text-xs font-semibold uppercase text-slate-700">
+                            <label
+                              htmlFor="edit_reason"
+                              className="block text-xs font-bold text-ink"
+                            >
                               Alasan Perubahan *
                             </label>
                             <textarea
+                              id="edit_reason"
                               required
                               minLength={3}
                               maxLength={500}
                               rows={2}
                               value={editReason}
                               onChange={(e) => setEditReason(e.target.value)}
-                              placeholder="Contoh: Kabel terkelupas di koridor utama membahayakan mahasiswa, prioritas dinaikkan menjadi Kritis..."
-                              className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                              placeholder="Tulis alasan penetapan atau koreksi prioritas..."
+                              className="mt-1 block w-full rounded-xl border border-fieldline bg-cream px-3.5 py-2 text-xs text-ink placeholder:text-muted focus:border-crimson focus:bg-white focus:outline-none"
                             />
                           </div>
 
                           <button
                             type="submit"
                             disabled={savingClass}
-                            className="w-full rounded-xl bg-indigo-700 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-800 disabled:opacity-50"
+                            className="min-h-[44px] w-full rounded-xl bg-crimson px-4 py-2.5 text-xs font-extrabold text-white transition-colors hover:bg-crimson-dark disabled:opacity-50"
                           >
-                            {savingClass
-                              ? "Menyimpan..."
-                              : "Simpan Klasifikasi"}
+                            {savingClass ? "Menyimpan..." : "Simpan Klasifikasi"}
                           </button>
                         </form>
                       </div>
                     )}
 
-                  {/* Admin Moderation Actions (Reject / Reassign / Reopen) */}
-                  <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Tindakan Laporan
-                    </h3>
+                  {/* Admin Moderation Actions */}
+                  <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
+                    <h3 className="text-sm font-extrabold text-ink">Tindakan Laporan</h3>
                     <div className="mt-3 space-y-3">
-                      <input
-                        type="text"
-                        value={modReason}
-                        onChange={(e) => setModReason(e.target.value)}
-                        placeholder="Alasan tindakan (minimal 3 karakter)..."
-                        className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                      />
+                      <div>
+                        <label htmlFor="mod_reason" className="block text-xs font-bold text-ink">
+                          Catatan / Alasan Tindakan
+                        </label>
+                        <input
+                          id="mod_reason"
+                          type="text"
+                          value={modReason}
+                          onChange={(e) => setModReason(e.target.value)}
+                          placeholder="Wajib minimal 3 karakter untuk tolak atau buka ulang..."
+                          className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-3.5 py-2 text-xs text-ink placeholder:text-muted focus:border-crimson focus:bg-white focus:outline-none"
+                        />
+                      </div>
                       <div className="flex flex-wrap gap-2">
                         {(selectedReport.status === "SUBMITTED" ||
                           selectedReport.status === "NEEDS_REVIEW" ||
@@ -975,7 +1133,7 @@ export default function AdminDashboardPage() {
                             type="button"
                             disabled={savingMod}
                             onClick={() => void handleModAction("reject")}
-                            className="rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-800 hover:bg-red-100"
+                            className="min-h-[44px] rounded-xl border border-crimson bg-blush px-3.5 py-2 text-xs font-bold text-crimson-dark hover:bg-crimson hover:text-white disabled:opacity-50"
                           >
                             Tolak Laporan
                           </button>
@@ -986,7 +1144,7 @@ export default function AdminDashboardPage() {
                             type="button"
                             disabled={savingMod}
                             onClick={() => void handleModAction("reassign")}
-                            className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
+                            className="min-h-[44px] rounded-xl border border-[#D97706] bg-[#FEF3C7] px-3.5 py-2 text-xs font-bold text-[#78350F] hover:bg-[#FDE68A] disabled:opacity-50"
                           >
                             Lepas Penugasan Teknisi
                           </button>
@@ -996,7 +1154,7 @@ export default function AdminDashboardPage() {
                             type="button"
                             disabled={savingMod}
                             onClick={() => void handleModAction("reopen")}
-                            className="rounded-lg border border-blue-300 bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-900 hover:bg-blue-100"
+                            className="min-h-[44px] rounded-xl border border-fieldline bg-stonewarm px-3.5 py-2 text-xs font-bold text-ink hover:bg-line disabled:opacity-50"
                           >
                             Buka Kembali Laporan
                           </button>
@@ -1006,60 +1164,57 @@ export default function AdminDashboardPage() {
                   </div>
 
                   {/* Audit Trail of Classification Changes & Status History */}
-                  <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-                    <h3 className="text-sm font-bold text-slate-900">
-                      Riwayat Perubahan Klasifikasi ({classChanges.length})
+                  <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
+                    <h3 className="text-sm font-extrabold text-ink">
+                      Riwayat Klasifikasi ({classChanges.length})
                     </h3>
                     {classChanges.length === 0 ? (
-                      <p className="mt-2 text-xs text-slate-500">
-                        Belum ada koreksi klasifikasi manual pada laporan ini.
+                      <p className="mt-1.5 text-xs text-muted">
+                        Belum ada perubahan klasifikasi manual.
                       </p>
                     ) : (
                       <div className="mt-3 space-y-2.5">
                         {classChanges.map((c) => (
                           <div
                             key={c.id}
-                            className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs"
+                            className="rounded-2xl border border-line bg-cream/70 p-3 text-xs"
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-900">
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-ink">
                               <span>
                                 {formatCategoryLabel(c.old_location_category)} (prioritas{" "}
-                                {c.old_priority_score ?? "—"}) → {formatCategoryLabel(c.new_location_category)}{" "}
-                                (prioritas {c.new_priority_score})
+                                {c.old_priority_score ?? "-"}) ke{" "}
+                                {formatCategoryLabel(c.new_location_category)} (prioritas{" "}
+                                {c.new_priority_score})
                               </span>
-                              <span className="text-slate-500">
-                                {formatJakartaDate(c.created_at)}
-                              </span>
+                              <span className="text-muted">{formatJakartaDate(c.created_at)}</span>
                             </div>
-                            <p className="mt-1 text-slate-700">
-                              <strong>Alasan Admin:</strong> {c.reason}
+                            <p className="mt-1 text-muted">
+                              <span className="font-semibold text-ink">Alasan:</span> {c.reason}
                             </p>
                           </div>
                         ))}
                       </div>
                     )}
 
-                    <h3 className="mt-6 text-sm font-bold text-slate-900">
-                      Riwayat Status Laporan ({history.length})
+                    <h3 className="mt-5 text-sm font-extrabold text-ink">
+                      Riwayat Status ({history.length})
                     </h3>
-                    <ol className="mt-3 space-y-3 border-l-2 border-slate-200 pl-4">
+                    <ol className="mt-3 space-y-3 border-l-2 border-line pl-4">
                       {history.map((h) => (
                         <li key={h.id} className="relative text-xs">
-                          <span className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full bg-slate-900" />
+                          <span className="absolute -left-[21px] top-1 h-2.5 w-2.5 rounded-full bg-crimson" />
                           <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-semibold text-slate-900">
+                            <span className="font-bold text-ink">
                               {h.from_status
-                                ? `${formatStatusLabel(h.from_status)} → ${formatStatusLabel(h.to_status)}`
+                                ? `${formatStatusLabel(h.from_status)} ke ${formatStatusLabel(h.to_status)}`
                                 : formatStatusLabel(h.to_status)}
                             </span>
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-700">
+                            <span className="rounded-lg bg-stonewarm px-2 py-0.5 text-[11px] font-semibold text-ink">
                               {formatActorLabel(h.actor_type)}
                             </span>
-                            <span className="text-slate-500">
-                              {formatJakartaDate(h.created_at)}
-                            </span>
+                            <span className="text-muted">{formatJakartaDate(h.created_at)}</span>
                           </div>
-                          {h.note && <p className="mt-0.5 text-slate-600">{h.note}</p>}
+                          {h.note && <p className="mt-0.5 text-muted">{h.note}</p>}
                         </li>
                       ))}
                     </ol>
