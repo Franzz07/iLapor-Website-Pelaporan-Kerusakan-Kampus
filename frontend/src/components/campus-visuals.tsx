@@ -4,28 +4,30 @@ import React from "react";
 
 export function BrandLogoMark({
   size = "md",
-  inverted = false,
 }: {
   size?: "sm" | "md" | "lg";
   inverted?: boolean;
 }) {
   const boxCls =
     size === "lg"
-      ? "h-12 w-12 rounded-2xl text-lg"
+      ? "h-14 w-14 rounded-2xl"
       : size === "sm"
-        ? "h-8 w-8 rounded-xl text-xs"
-        : "h-9 w-9 rounded-xl text-sm";
-
-  const colorCls = inverted
-    ? "bg-canvas text-crimson shadow-sm"
-    : "bg-crimson text-white shadow-sm";
+        ? "h-8 w-8 rounded-lg"
+        : "h-10 w-10 rounded-xl";
 
   return (
     <span
-      className={`inline-flex shrink-0 items-center justify-center font-extrabold tracking-tight ${boxCls} ${colorCls}`}
+      className={`inline-flex shrink-0 items-center justify-center overflow-hidden bg-crimson-dark shadow-sm ${boxCls}`}
       aria-hidden="true"
     >
-      iL
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src="/images/logo-il.jpg"
+        alt=""
+        width={872}
+        height={898}
+        className="h-full w-full scale-105 object-cover"
+      />
     </span>
   );
 }

@@ -141,23 +141,48 @@ func ComputeBackoff(attempt int, base, max time.Duration) time.Duration {
 	return d
 }
 
-// SanitizeErrorMessage truncates and scrubs potentially sensitive tokens/URLs before writing to jobs.last_error.
+// SanitizeErrorMessage truncates and scrubs potentially sensitive tokens/URLs before writing to jobs.last_error or notifications.last_error.
 func SanitizeErrorMessage(msg string) string {
 	cleaned := strings.TrimSpace(msg)
 	if cleaned == "" {
 		return "unknown job error"
 	}
 	lower := strings.ToLower(cleaned)
-	for _, secretMarker := range []string{"postgres://", "postgresql://", "secret", "password", "token", "api_key", "x-goog-api-key", "aiza", "key="} {
+	for _, secretMarker := range []string{"postgres://", "postgresql://", "secret", "password", "token", "api_key", "x-goog-api-key", "aiza", "key=", "api.telegram.org/bot"} {
 		if strings.Contains(lower, secretMarker) {
 			cleaned = "redacted internal error"
 			break
 		}
 	}
+	if cleaned != "redacted internal error" && containsTelegramBotTokenPath(cleaned) {
+		cleaned = "redacted internal error"
+	}
 	if len(cleaned) > 400 {
 		cleaned = cleaned[:400]
 	}
 	return cleaned
+}
+
+func containsTelegramBotTokenPath(s string) bool {
+	lower := strings.ToLower(s)
+	idx := 0
+	for {
+		pos := strings.Index(lower[idx:], "/bot")
+		if pos < 0 {
+			return false
+		}
+		start := idx + pos + len("/bot")
+		digits := 0
+		i := start
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			digits++
+			i++
+		}
+		if digits >= 5 && i < len(s) && s[i] == ':' {
+			return true
+		}
+		idx = start
+	}
 }
 
 const selectJobColumns = `

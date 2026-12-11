@@ -188,6 +188,58 @@ func (s *Service) UploadAfter(ctx context.Context, caller auth.User, in UploadIn
 	return att, nil
 }
 
+// UploadAfterByTechnician stores an AFTER photo received from the Telegram bot for a technician without a web
+// account. Authorization (active, onboarded, current assignee, ASSIGNED/IN_PROGRESS) is re-verified under row
+// locks inside SaveWithLimitTx. The returned attachment exists in PostgreSQL only after a successful commit;
+// on any failure the written file is removed.
+func (s *Service) UploadAfterByTechnician(ctx context.Context, technicianID string, telegramFileID string, in UploadInput) (Attachment, error) {
+	techID := strings.TrimSpace(technicianID)
+	if techID == "" {
+		return Attachment{}, ErrForbiddenReportAccess
+	}
+	rep, err := s.store.GetReportAccessInfo(ctx, in.ReportID)
+	if err != nil {
+		return Attachment{}, err
+	}
+	if !rep.IsConsistentlyAssignedTo(techID) {
+		return Attachment{}, ErrForbiddenReportAccess
+	}
+	currentCount, err := s.store.CountByReportAndKind(ctx, rep.ID, KindAfter)
+	if err != nil {
+		return Attachment{}, err
+	}
+	if currentCount >= s.maxFiles {
+		return Attachment{}, ErrTooManyAttachments
+	}
+
+	verified, err := StreamValidateAndStoreMedia(ctx, s.fileStor, KindAfter, in.Reader, s.PolicyFor(KindAfter), in.DeclaredSize)
+	if err != nil {
+		return Attachment{}, err
+	}
+
+	var fileID *string
+	if trimmed := strings.TrimSpace(telegramFileID); trimmed != "" {
+		fileID = &trimmed
+	}
+	att, err := s.store.SaveWithLimitTx(ctx, s.maxFiles, CreateRecord{
+		ReportID:               rep.ID,
+		Kind:                   KindAfter,
+		StorageKey:             verified.StorageKey,
+		OriginalFilename:       SanitizeOriginalFilename(in.OriginalFilename),
+		MimeType:               verified.MimeType,
+		SizeBytes:              verified.SizeBytes,
+		SHA256:                 verified.SHA256,
+		Source:                 SourceTelegram,
+		UploadedByTechnicianID: &techID,
+		TelegramFileID:         fileID,
+	})
+	if err != nil {
+		_ = s.fileStor.Delete(context.Background(), verified.StorageKey)
+		return Attachment{}, err
+	}
+	return att, nil
+}
+
 // ListByReport returns all attachment metadata for reportID if caller is authorized to view the report.
 func (s *Service) ListByReport(ctx context.Context, caller auth.User, reportID string) ([]Attachment, error) {
 	rep, err := s.store.GetReportAccessInfo(ctx, reportID)

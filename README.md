@@ -2,7 +2,7 @@
 
 Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.js + TypeScript, Go API & Background Worker, PostgreSQL, Gemini AI, dan Telegram Bot).
 
-> **Status Saat Ini:** Phase 4 — Gemini Vision AI Analyzer Integration (Phase 0–4 selesai: PostgreSQL Migration `000001`–`000003`, Auth & RBAC, Bukti Foto & Video Tervalidasi, Frontend Web Pelapor & Admin, PostgreSQL Job Queue `SKIP LOCKED` + Reaper, serta integrasi **Google Gemini Vision AI Analyzer** pada Background Worker dengan fallback aman ke `NEEDS_REVIEW`).
+> **Status Saat Ini:** Phase 5: Telegram Bot Integration (Phase 0 sampai Phase 5 selesai: PostgreSQL Migration `000001` sampai `000003`, Auth & RBAC, Bukti Foto & Video Tervalidasi, Frontend Web Pelapor & Admin, PostgreSQL Job Queue `SKIP LOCKED` + Reaper, Google Gemini Vision AI Analyzer, serta **Telegram Bot Teknisi via Singleton Long Polling, Outbox Delivery, Onboarding Kode Sekali Pakai, dan Bukti Foto AFTER**).
 
 ---
 
@@ -68,7 +68,7 @@ Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.
 2. **Keamanan Rahasia:**
    - File `.env` sudah masuk ke dalam `.gitignore` dan `.dockerignore` sehingga tidak akan pernah ter-commit ke Git atau masuk ke layer Docker image.
    - Simpan `GEMINI_API_KEY` hanya di file `.env` lokal ketika menggunakan `AI_PROVIDER=gemini` (dapatkan API key resmi melalui Google AI Studio). Pada `docker-compose.yml`, `GEMINI_API_KEY` hanya diteruskan ke container `worker` (*least-privilege*); container `api` dan `frontend` tidak pernah memegang API key tersebut.
-   - `TELEGRAM_BOT_TOKEN` tetap dibiarkan kosong hingga Phase 5.
+   - Simpan `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_ENABLED=true` hanya di file `.env` lokal ketika mengaktifkan Bot Telegram pada Phase 5. Pada `docker-compose.yml`, `TELEGRAM_BOT_TOKEN` hanya diteruskan ke container `worker` (*least-privilege*); container `api` dipaksa `TELEGRAM_BOT_TOKEN=""`.
    - Logger backend (`internal/platform/logging`) dan `jobs.SanitizeErrorMessage` secara otomatis menyensor atribut sensitif (`password`, `secret`, `token`, `api_key`, `x-goog-api-key`, `AIza...`, `database_url`, `cookie`) agar rahasia tidak pernah bocor ke log maupun kolom error database.
 
 ---
@@ -287,6 +287,40 @@ docker compose exec api /app/seed
   RUN_GEMINI_LIVE_TEST=1 GEMINI_API_KEY="<key_lokal>" GEMINI_MODEL="gemini-3.8-flash" \
     go -C backend test -v ./internal/analysis/gemini -run TestGeminiAnalyzerLiveIntegration
   ```
+
+---
+
+## 12. Telegram Bot Integration (`internal/telegram`, `internal/dispatch`, `internal/notification`)
+
+- **Arsitektur Singleton Long Polling (`[D-07]`):**
+  - Bot Telegram berjalan pada container `worker` menggunakan **Long Polling (`getUpdates`)**, tanpa Webhook dan tanpa dashboard/akun web teknisi.
+  - Singleton dijaga oleh PostgreSQL session-level advisory lock (`pg_try_advisory_lock`) pada koneksi `*pgxpool.Conn` khusus, dengan offset tersimpan di tabel `telegram_state` (`id = 1`). Jika dua worker berjalan bersamaan, hanya satu instance yang memanggil `getUpdates` dan instance kedua otomatis mengambil alih saat instance pertama berhenti.
+  - Seluruh error jaringan/HTTP dari Telegram API disensor otomatis (`/bot[REDACTED]`) sebelum ditulis ke log `slog` maupun kolom `notifications.last_error`.
+- **Onboarding Teknisi Sekali Pakai (`[D-11]`):**
+  - Admin membuat profil teknisi di `/admin` (tanpa akun web, status awal `PENDING_LINK`), lalu menekan **Buat Kode Aktivasi** (`POST /api/v1/admin/technicians/{id}/link-code`).
+  - Sistem membangkitkan kode acak satu kali (`XXX-XXX-XX`), menyimpan hanya hash `SHA-256` dan masa berlaku (`TELEGRAM_LINK_CODE_TTL`, default `24h`) di database, lalu menampilkan perintah `/start KODE` satu kali kepada Admin.
+  - Teknisi mengirim `/start KODE` lewat **DM pribadi** ke bot (pengiriman di grup publik ditolak). Sistem menautkan `telegram_user_id` & `telegram_private_chat_id`, mengubah status menjadi `ACTIVE`, dan langsung menghanguskan kode secara atomik agar tidak dapat dipakai ulang.
+- **Konfigurasi Grup & Outbox Notifikasi (`[D-12]`):**
+  - Masukkan Bot ke grup teknisi `Ruang Kelas` (`CLASSROOM`) dan `Infrastruktur Umum` (`PUBLIC_INFRASTRUCTURE`).
+  - Perintah `/chatid` di dalam grup **hanya boleh dijalankan oleh admin grup yang berwenang** (`creator`, `administrator`, atau admin anonim grup; anggota biasa ditolak tanpa membocorkan `chat_id`).
+  - Admin mendaftarkan `chat_id` grup di Dashboard Web Admin (`/admin` -> tab **Teknisi** -> **Konfigurasi Grup Telegram**, endpoint `/api/v1/admin/telegram-groups`) atau melalui variabel opsional `SEED_TG_*_CHAT_ID` + `/app/seed`.
+  - Setiap laporan yang masuk status `DISPATCHED` di-enqueue ke tabel `notifications` (`dedupe_key` unik) dan dikirim asinkron oleh loop `outbox` (`FOR UPDATE SKIP LOCKED`, exponential backoff, `Retry-After`, serta reaper untuk baris `SENDING` yang menggantung). Kegagalan pengiriman Telegram **tidak pernah** mengubah atau merusak `reports.status`.
+  - Pesan grup memuat kode tiket, prioritas, kategori, ringkasan kerusakan, lokasi, foto `BEFORE` (jika ada), serta tombol inline **Ambil/Terima Tugas**, **Lihat Lokasi di Google Maps** (bila GPS tersedia), dan **Lihat Detail**, tanpa "saran pemeriksaan awal" dan tanpa PII pelapor.
+- **Alur Klaim Atomik, Update Status, & Foto `AFTER`:**
+  - **Ambil/Terima Tugas** (`c:<report_uuid>`) memanggil `report.Service.Claim(..., ViaTelegram)` secara atomik di PostgreSQL (`FOR SHARE` teknisi aktif + `WHERE status='DISPATCHED' AND location_category=$spec`), memperbarui pesan grup, dan mengirim kartu kontrol tugas ke DM teknisi.
+  - **Mulai Kerjakan** (`s:<report_uuid>`) memanggil `StartWorkByTechnician` (`ASSIGNED -> IN_PROGRESS`).
+  - **Kirim Foto After** (`a:<report_uuid>`) menyimpan `pending_after_report_id` di PostgreSQL. Saat teknisi mengirim foto lewat DM, worker mengunduh file dengan batas `UPLOAD_MAX_BYTES` (5 MB), memvalidasi magic bytes (`JPEG/PNG/WebP`, menolak video/file palsu), menyimpannya ke `/data/uploads` dan `report_attachments` (`source='TELEGRAM'`), lalu mengirim pesan konfirmasi penyimpanan berhasil lengkap dengan tombol **Selesai**.
+  - **Selesai** (`f:<report_uuid>`) memanggil `CompleteByTechnician` (`IN_PROGRESS -> COMPLETED`) yang menolak penyelesaian (`AFTER_PHOTO_REQUIRED`) apabila belum ada foto `AFTER` yang benar-benar tersimpan.
+- **Cara Mengaktifkan Telegram Bot di Docker Compose:**
+  ```bash
+  # 1. Atur di file .env lokal (jangan commit token asli):
+  #    TELEGRAM_ENABLED=true
+  #    TELEGRAM_BOT_TOKEN=<token_botfather_anda>
+  #    TELEGRAM_POLL_TIMEOUT=30s
+  #    TELEGRAM_LINK_CODE_TTL=24h
+  docker compose up -d --build
+  ```
+
 
 
 

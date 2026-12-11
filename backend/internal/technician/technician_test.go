@@ -36,6 +36,9 @@ type memoryTechStore struct {
 	techs    map[string]Technician // by tech id
 	byUser   map[string]string     // user_id -> tech id
 	forceErr error
+
+	linkCodes map[string]memLinkCode // hex(sha256) -> code
+	groups    map[int64]TelegramGroup
 }
 
 func newMemoryTechStore() *memoryTechStore {
@@ -175,9 +178,11 @@ func (m *memoryTechStore) Create(_ context.Context, in CreateRecord) (Technician
 		email = u.Email
 	}
 	now := time.Now().UTC()
-	status := OnboardingActive
+	status := OnboardingPendingLink
 	if !in.IsActive {
 		status = OnboardingDisabled
+	} else if in.UserID != nil && *in.UserID != "" {
+		status = OnboardingActive
 	}
 	t := Technician{
 		ID:               fmt.Sprintf("tech-%d", len(m.techs)+1),
@@ -324,6 +329,192 @@ func (m *memoryTechStore) ListActiveBySpecialization(_ context.Context, speciali
 		}
 	}
 	return out, nil
+}
+
+func (m *memoryTechStore) Delete(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.forceErr != nil {
+		return m.forceErr
+	}
+	t, ok := m.techs[id]
+	if !ok {
+		return ErrTechnicianNotFound
+	}
+	delete(m.techs, id)
+	if t.UserID != nil && *t.UserID != "" {
+		delete(m.byUser, *t.UserID)
+	}
+	return nil
+}
+
+func (m *memoryTechStore) GetByTelegramUserID(_ context.Context, telegramUserID int64) (Technician, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.techs {
+		if t.TelegramUserID != nil && *t.TelegramUserID == telegramUserID {
+			return t, nil
+		}
+	}
+	return Technician{}, ErrTechnicianNotFound
+}
+
+func (m *memoryTechStore) SaveLinkCode(_ context.Context, id string, codeHash []byte, expiresAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.techs[id]
+	if !ok {
+		return ErrTechnicianNotFound
+	}
+	if m.linkCodes == nil {
+		m.linkCodes = make(map[string]memLinkCode)
+	}
+	m.linkCodes[hex.EncodeToString(codeHash)] = memLinkCode{techID: id, expiresAt: expiresAt}
+	t.HasActiveLinkCode = true
+	t.LinkCodeExpiresAt = &expiresAt
+	m.techs[id] = t
+	return nil
+}
+
+func (m *memoryTechStore) RedeemLinkCode(_ context.Context, in RedeemLinkCodeInput) (Technician, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := hex.EncodeToString(in.CodeHash)
+	lc, ok := m.linkCodes[key]
+	if !ok || !lc.expiresAt.After(in.Now) {
+		return Technician{}, ErrInvalidLinkCode
+	}
+	t := m.techs[lc.techID]
+	if !t.IsActive {
+		return Technician{}, ErrInvalidLinkCode
+	}
+	for id, other := range m.techs {
+		if id != t.ID && other.TelegramUserID != nil && *other.TelegramUserID == in.TelegramUserID {
+			return Technician{}, ErrTelegramAlreadyLinked
+		}
+	}
+	delete(m.linkCodes, key)
+	tgID, chatID := in.TelegramUserID, in.TelegramPrivateChatID
+	t.TelegramUserID = &tgID
+	t.TelegramPrivateChatID = &chatID
+	t.TelegramUsername = in.TelegramUsername
+	t.OnboardingStatus = OnboardingActive
+	t.HasActiveLinkCode = false
+	t.LinkCodeExpiresAt = nil
+	m.techs[t.ID] = t
+	return t, nil
+}
+
+func (m *memoryTechStore) SetPendingAfterReport(_ context.Context, technicianID string, reportID *string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.techs[technicianID]
+	if !ok {
+		return ErrTechnicianNotFound
+	}
+	t.PendingAfterReportID = reportID
+	m.techs[technicianID] = t
+	return nil
+}
+
+func (m *memoryTechStore) ListTelegramGroups(_ context.Context) ([]TelegramGroup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]TelegramGroup, 0, len(m.groups))
+	for _, g := range m.groups {
+		out = append(out, g)
+	}
+	return out, nil
+}
+
+func (m *memoryTechStore) GetTelegramGroupByID(_ context.Context, id string) (TelegramGroup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, g := range m.groups {
+		if g.ID == id {
+			return g, nil
+		}
+	}
+	return TelegramGroup{}, ErrTelegramGroupNotFound
+}
+
+func (m *memoryTechStore) GetTelegramGroupByChatID(_ context.Context, chatID int64) (TelegramGroup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if g, ok := m.groups[chatID]; ok {
+		return g, nil
+	}
+	return TelegramGroup{}, ErrTelegramGroupNotFound
+}
+
+func (m *memoryTechStore) GetActiveTelegramGroupForSpecialization(_ context.Context, specialization string) (TelegramGroup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, g := range m.groups {
+		if g.IsActive && g.Purpose == GroupPurposeTechnician && g.Specialization != nil && *g.Specialization == specialization {
+			return g, nil
+		}
+	}
+	return TelegramGroup{}, ErrTelegramGroupNotFound
+}
+
+func (m *memoryTechStore) GetActiveTelegramGroupByPurpose(_ context.Context, purpose string) (TelegramGroup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, g := range m.groups {
+		if g.IsActive && g.Purpose == purpose {
+			return g, nil
+		}
+	}
+	return TelegramGroup{}, ErrTelegramGroupNotFound
+}
+
+func (m *memoryTechStore) UpsertTelegramGroup(_ context.Context, in UpsertTelegramGroupRecord) (TelegramGroup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.groups == nil {
+		m.groups = make(map[int64]TelegramGroup)
+	}
+	if in.IsActive {
+		for cid, g := range m.groups {
+			sameSlot := g.Purpose == in.Purpose &&
+				(in.Purpose != GroupPurposeTechnician || (g.Specialization != nil && in.Specialization != nil && *g.Specialization == *in.Specialization))
+			if cid != in.ChatID && g.IsActive && sameSlot {
+				g.IsActive = false
+				m.groups[cid] = g
+			}
+		}
+	}
+	g, ok := m.groups[in.ChatID]
+	if !ok {
+		g = TelegramGroup{ID: fmt.Sprintf("grp-%d", len(m.groups)+1), ChatID: in.ChatID, CreatedAt: time.Now().UTC()}
+	}
+	g.Title, g.Purpose, g.Specialization, g.IsActive = in.Title, in.Purpose, in.Specialization, in.IsActive
+	m.groups[in.ChatID] = g
+	return g, nil
+}
+
+func (m *memoryTechStore) UpdateTelegramGroup(_ context.Context, id string, title string, chatID int64, isActive bool) (TelegramGroup, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for cid, g := range m.groups {
+		if g.ID == id {
+			delete(m.groups, cid)
+			g.Title, g.ChatID, g.IsActive = title, chatID, isActive
+			m.groups[chatID] = g
+			return g, nil
+		}
+	}
+	return TelegramGroup{}, ErrTelegramGroupNotFound
+}
+
+type fixedClock struct{ t time.Time }
+
+func (c fixedClock) Now() time.Time { return c.t }
+
+type memLinkCode struct {
+	techID    string
+	expiresAt time.Time
 }
 
 func runTechnicianTestSuite(t *testing.T, authStore auth.Store, techStore Store) {
@@ -615,6 +806,161 @@ func runTechnicianTestSuite(t *testing.T, authStore auth.Store, techStore Store)
 		_ = json.Unmarshal(recPage2.Body.Bytes(), &page2)
 		if len(page2.Data) != 1 {
 			t.Fatalf("expected 1 item on page 2, got %d", len(page2.Data))
+		}
+	})
+
+	// 17. Telegram-only technician onboarding: PENDING_LINK, single-use code, expiry-safe redeem, no reuse
+	t.Run("17_telegram_only_technician_link_code_onboarding", func(t *testing.T) {
+		rec := doReq(http.MethodPost, "/api/v1/admin/technicians", map[string]any{
+			"full_name":      "Teknisi Telegram Saja",
+			"specialization": SpecializationClassroom,
+		}, adminCookie)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create telegram-only tech status = %d (body=%s)", rec.Code, rec.Body.String())
+		}
+		var created struct {
+			Data Technician `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &created)
+		if created.Data.OnboardingStatus != OnboardingPendingLink {
+			t.Fatalf("onboarding_status = %q, want PENDING_LINK", created.Data.OnboardingStatus)
+		}
+		if _, err := techSvc.ValidateActiveTechnician(ctx, created.Data.ID); !errors.Is(err, ErrTechnicianInactive) {
+			t.Fatalf("unlinked technician must not be eligible, got %v", err)
+		}
+
+		// Reporter cannot generate link codes
+		if r := doReq(http.MethodPost, "/api/v1/admin/technicians/"+created.Data.ID+"/link-code", nil, reporterCookie); r.Code != http.StatusForbidden {
+			t.Fatalf("reporter link-code status = %d, want 403", r.Code)
+		}
+
+		codeRec := doReq(http.MethodPost, "/api/v1/admin/technicians/"+created.Data.ID+"/link-code", nil, adminCookie)
+		if codeRec.Code != http.StatusOK {
+			t.Fatalf("link-code status = %d (body=%s)", codeRec.Code, codeRec.Body.String())
+		}
+		var issue struct {
+			Data LinkCodeIssue `json:"data"`
+		}
+		_ = json.Unmarshal(codeRec.Body.Bytes(), &issue)
+		if len(issue.Data.Code) != 10 || !issue.Data.ExpiresAt.After(time.Now()) {
+			t.Fatalf("unexpected link code issue: %+v", issue.Data)
+		}
+
+		// Listing never exposes the raw code or hash
+		listRec := doReq(http.MethodGet, "/api/v1/admin/technicians?page_size=100", nil, adminCookie)
+		if strings.Contains(listRec.Body.String(), issue.Data.Code) || strings.Contains(listRec.Body.String(), "link_code_hash") {
+			t.Fatal("technician list leaked activation code or hash")
+		}
+
+		if _, err := techSvc.RedeemLinkCode(ctx, "WRONG-CODE-1", 777001, "tek_tg", 777001); !errors.Is(err, ErrInvalidLinkCode) {
+			t.Fatalf("wrong code err = %v, want ErrInvalidLinkCode", err)
+		}
+
+		linked, err := techSvc.RedeemLinkCode(ctx, strings.ToLower(issue.Data.Code), 777001, "tek_tg", 777001)
+		if err != nil {
+			t.Fatalf("redeem valid code: %v", err)
+		}
+		if linked.OnboardingStatus != OnboardingActive || linked.TelegramUserID == nil || *linked.TelegramUserID != 777001 {
+			t.Fatalf("unexpected linked technician: %+v", linked)
+		}
+		if _, err := techSvc.ValidateSpecializationMatch(ctx, linked.ID, SpecializationClassroom); err != nil {
+			t.Fatalf("linked technician should be eligible for CLASSROOM: %v", err)
+		}
+		if _, err := techSvc.RedeemLinkCode(ctx, issue.Data.Code, 777002, "other", 777002); !errors.Is(err, ErrInvalidLinkCode) {
+			t.Fatalf("reused code err = %v, want ErrInvalidLinkCode", err)
+		}
+		byTG, err := techSvc.GetByTelegramUserID(ctx, 777001)
+		if err != nil || byTG.ID != linked.ID {
+			t.Fatalf("GetByTelegramUserID = %+v, %v", byTG, err)
+		}
+
+		// Expired code is rejected
+		created2 := doReq(http.MethodPost, "/api/v1/admin/technicians", map[string]any{
+			"full_name":      "Teknisi Kode Kedaluwarsa",
+			"specialization": SpecializationPublicInfrastructure,
+		}, adminCookie)
+		var c2 struct {
+			Data Technician `json:"data"`
+		}
+		_ = json.Unmarshal(created2.Body.Bytes(), &c2)
+		expiredSvc := NewService(techStore).WithClock(fixedClock{t: time.Now().Add(-48 * time.Hour)})
+		expiredIssue, err := expiredSvc.GenerateLinkCode(ctx, c2.Data.ID)
+		if err != nil {
+			t.Fatalf("generate expired code: %v", err)
+		}
+		if _, err := techSvc.RedeemLinkCode(ctx, expiredIssue.Code, 777003, "late", 777003); !errors.Is(err, ErrInvalidLinkCode) {
+			t.Fatalf("expired code err = %v, want ErrInvalidLinkCode", err)
+		}
+	})
+
+	// 18. Telegram group configuration: validation, single active slot per specialization
+	t.Run("18_admin_configures_telegram_groups", func(t *testing.T) {
+		bad := doReq(http.MethodPost, "/api/v1/admin/telegram-groups", map[string]any{
+			"chat_id": -100111, "title": "Grup Tanpa Spesialisasi", "purpose": GroupPurposeTechnician,
+		}, adminCookie)
+		if bad.Code != http.StatusBadRequest {
+			t.Fatalf("technician group without specialization status = %d, want 400", bad.Code)
+		}
+		if r := doReq(http.MethodGet, "/api/v1/admin/telegram-groups", nil, reporterCookie); r.Code != http.StatusForbidden {
+			t.Fatalf("reporter list groups status = %d, want 403", r.Code)
+		}
+
+		first := doReq(http.MethodPost, "/api/v1/admin/telegram-groups", map[string]any{
+			"chat_id": -100111, "title": "Teknisi Kelas A", "purpose": GroupPurposeTechnician, "specialization": SpecializationClassroom,
+		}, adminCookie)
+		if first.Code != http.StatusCreated {
+			t.Fatalf("create group status = %d (body=%s)", first.Code, first.Body.String())
+		}
+		second := doReq(http.MethodPost, "/api/v1/admin/telegram-groups", map[string]any{
+			"chat_id": -100222, "title": "Teknisi Kelas B", "purpose": GroupPurposeTechnician, "specialization": SpecializationClassroom,
+		}, adminCookie)
+		if second.Code != http.StatusCreated {
+			t.Fatalf("create second group status = %d (body=%s)", second.Code, second.Body.String())
+		}
+		active, err := techSvc.GetActiveTelegramGroupForSpecialization(ctx, SpecializationClassroom)
+		if err != nil || active.ChatID != -100222 {
+			t.Fatalf("active classroom group = %+v, %v; want chat -100222", active, err)
+		}
+		old, err := techSvc.GetTelegramGroupByChatID(ctx, -100111)
+		if err != nil || old.IsActive {
+			t.Fatalf("previous group should be deactivated, got %+v, %v", old, err)
+		}
+
+		off := false
+		upd := doReq(http.MethodPatch, "/api/v1/admin/telegram-groups/"+active.ID, map[string]any{"is_active": off}, adminCookie)
+		if upd.Code != http.StatusOK {
+			t.Fatalf("patch group status = %d (body=%s)", upd.Code, upd.Body.String())
+		}
+		if _, err := techSvc.GetActiveTelegramGroupForSpecialization(ctx, SpecializationClassroom); !errors.Is(err, ErrTelegramGroupNotFound) {
+			t.Fatalf("expected no active classroom group, got %v", err)
+		}
+	})
+
+	// 19. Admin deletes unused technician; reporter forbidden; unknown returns 404
+	t.Run("19_admin_deletes_technician", func(t *testing.T) {
+		rec := doReq(http.MethodPost, "/api/v1/admin/technicians", map[string]any{
+			"full_name":      "Teknisi Sementara",
+			"specialization": SpecializationClassroom,
+		}, adminCookie)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create temp tech status = %d", rec.Code)
+		}
+		var created struct {
+			Data Technician `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+		if r := doReq(http.MethodDelete, "/api/v1/admin/technicians/"+created.Data.ID, nil, reporterCookie); r.Code != http.StatusForbidden {
+			t.Fatalf("reporter delete tech status = %d, want 403", r.Code)
+		}
+		if r := doReq(http.MethodDelete, "/api/v1/admin/technicians/"+created.Data.ID, nil, adminCookie); r.Code != http.StatusOK {
+			t.Fatalf("admin delete tech status = %d, want 200 (body=%s)", r.Code, r.Body.String())
+		}
+		if r := doReq(http.MethodGet, "/api/v1/admin/technicians/"+created.Data.ID, nil, adminCookie); r.Code != http.StatusNotFound {
+			t.Fatalf("get deleted tech status = %d, want 404", r.Code)
+		}
+		if r := doReq(http.MethodDelete, "/api/v1/admin/technicians/"+created.Data.ID, nil, adminCookie); r.Code != http.StatusNotFound {
+			t.Fatalf("delete missing tech status = %d, want 404", r.Code)
 		}
 	})
 

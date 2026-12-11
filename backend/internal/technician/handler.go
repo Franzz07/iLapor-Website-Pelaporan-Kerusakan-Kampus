@@ -15,7 +15,7 @@ import (
 
 const maxTechnicianBodyBytes = 16 * 1024
 
-// Handler serves /api/v1/admin/technicians* and /api/v1/technician/profile endpoints.
+// Handler serves /api/v1/admin/technicians*, /api/v1/admin/telegram-groups*, and /api/v1/technician/profile endpoints.
 type Handler struct {
 	svc     *Service
 	authSvc *auth.Service
@@ -41,6 +41,12 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/technicians/{id}", adminOnly(http.HandlerFunc(h.handleAdminGetByID)))
 	mux.Handle("PATCH /api/v1/admin/technicians/{id}", adminOnly(http.HandlerFunc(h.handleAdminUpdate)))
 	mux.Handle("PATCH /api/v1/admin/technicians/{id}/status", adminOnly(http.HandlerFunc(h.handleAdminSetStatus)))
+	mux.Handle("DELETE /api/v1/admin/technicians/{id}", adminOnly(http.HandlerFunc(h.handleAdminDelete)))
+	mux.Handle("POST /api/v1/admin/technicians/{id}/link-code", adminOnly(http.HandlerFunc(h.handleAdminCreateLinkCode)))
+
+	mux.Handle("GET /api/v1/admin/telegram-groups", adminOnly(http.HandlerFunc(h.handleAdminListTelegramGroups)))
+	mux.Handle("POST /api/v1/admin/telegram-groups", adminOnly(http.HandlerFunc(h.handleAdminUpsertTelegramGroup)))
+	mux.Handle("PATCH /api/v1/admin/telegram-groups/{id}", adminOnly(http.HandlerFunc(h.handleAdminUpdateTelegramGroup)))
 
 	mux.Handle("GET /api/v1/technician/profile", techOnly(http.HandlerFunc(h.handleTechGetOwnProfile)))
 	mux.Handle("PATCH /api/v1/technician/profile", techOnly(http.HandlerFunc(h.handleTechUpdateOwnProfile)))
@@ -189,6 +195,104 @@ func (h *Handler) handleAdminSetStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) handleAdminDelete(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := h.svc.DeleteByAdmin(r.Context(), id); err != nil {
+		h.writeDomainError(w, r, "admin delete technician failed", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": map[string]any{
+			"deleted": true,
+			"id":      id,
+		},
+	})
+}
+
+func (h *Handler) handleAdminCreateLinkCode(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	issue, err := h.svc.GenerateLinkCode(r.Context(), id)
+	if err != nil {
+		h.writeDomainError(w, r, "generate technician link code failed", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": issue,
+	})
+}
+
+func (h *Handler) handleAdminListTelegramGroups(w http.ResponseWriter, r *http.Request) {
+	groups, err := h.svc.ListTelegramGroups(r.Context())
+	if err != nil {
+		h.writeDomainError(w, r, "list telegram groups failed", err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": groups,
+	})
+}
+
+type adminUpsertGroupRequest struct {
+	ChatID         int64   `json:"chat_id"`
+	Title          string  `json:"title"`
+	Purpose        string  `json:"purpose"`
+	Specialization *string `json:"specialization"`
+	IsActive       *bool   `json:"is_active"`
+}
+
+func (h *Handler) handleAdminUpsertTelegramGroup(w http.ResponseWriter, r *http.Request) {
+	var req adminUpsertGroupRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Format JSON request tidak valid.", nil)
+		return
+	}
+
+	group, err := h.svc.UpsertTelegramGroupByAdmin(r.Context(), AdminUpsertGroupInput{
+		ChatID:         req.ChatID,
+		Title:          req.Title,
+		Purpose:        req.Purpose,
+		Specialization: req.Specialization,
+		IsActive:       req.IsActive,
+	})
+	if err != nil {
+		h.writeDomainError(w, r, "upsert telegram group failed", err)
+		return
+	}
+
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{
+		"data": group,
+	})
+}
+
+type adminUpdateGroupRequest struct {
+	Title    *string `json:"title"`
+	ChatID   *int64  `json:"chat_id"`
+	IsActive *bool   `json:"is_active"`
+}
+
+func (h *Handler) handleAdminUpdateTelegramGroup(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var req adminUpdateGroupRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		httpx.WriteError(w, r, http.StatusBadRequest, "VALIDATION_ERROR", "Format JSON request tidak valid.", nil)
+		return
+	}
+
+	group, err := h.svc.UpdateTelegramGroupByAdmin(r.Context(), id, AdminUpdateGroupInput{
+		Title:    req.Title,
+		ChatID:   req.ChatID,
+		IsActive: req.IsActive,
+	})
+	if err != nil {
+		h.writeDomainError(w, r, "update telegram group failed", err)
+		return
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"data": group,
+	})
+}
+
 func (h *Handler) handleTechGetOwnProfile(w http.ResponseWriter, r *http.Request) {
 	caller, ok := auth.UserFromContext(r.Context())
 	if !ok {
@@ -262,8 +366,16 @@ func (h *Handler) writeDomainError(w http.ResponseWriter, r *http.Request, logMs
 		httpx.WriteError(w, r, http.StatusConflict, "TECHNICIAN_ALREADY_EXISTS", "Profil teknisi untuk user tersebut sudah ada.", nil)
 	case errors.Is(err, auth.ErrEmailTaken):
 		httpx.WriteError(w, r, http.StatusConflict, "EMAIL_TAKEN", "Email akun teknisi sudah terdaftar.", nil)
+	case errors.Is(err, ErrTechnicianInactive):
+		httpx.WriteError(w, r, http.StatusConflict, "INVALID_TRANSITION", "Teknisi sedang nonaktif. Aktifkan profil teknisi terlebih dahulu.", nil)
+	case errors.Is(err, ErrTelegramGroupConflict):
+		httpx.WriteError(w, r, http.StatusConflict, "TELEGRAM_GROUP_CONFLICT", "Chat ID grup Telegram tersebut sudah digunakan pada konfigurasi grup lain.", nil)
+	case errors.Is(err, ErrTechnicianHasHistory):
+		httpx.WriteError(w, r, http.StatusConflict, "TECHNICIAN_HAS_HISTORY", "Teknisi tidak dapat dihapus permanen karena sudah memiliki riwayat penanganan laporan. Gunakan tombol Nonaktifkan untuk menonaktifkan aksesnya.", nil)
 	case errors.Is(err, ErrTechnicianNotFound):
 		httpx.WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "Profil teknisi tidak ditemukan.", nil)
+	case errors.Is(err, ErrTelegramGroupNotFound):
+		httpx.WriteError(w, r, http.StatusNotFound, "NOT_FOUND", "Konfigurasi grup Telegram tidak ditemukan.", nil)
 	case errors.Is(err, ErrForbiddenSelfModification):
 		httpx.WriteError(w, r, http.StatusForbidden, "FORBIDDEN", "Teknisi tidak diizinkan mengubah spesialisasi atau status aktif sendiri.", nil)
 	default:

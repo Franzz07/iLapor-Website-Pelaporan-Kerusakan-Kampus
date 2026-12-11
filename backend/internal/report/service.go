@@ -3,6 +3,7 @@ package report
 import (
 	"context"
 	"io"
+	"log/slog"
 	"strings"
 
 	"ilapor/backend/internal/attachment"
@@ -11,6 +12,12 @@ import (
 	"ilapor/backend/internal/platform/httpx"
 	"ilapor/backend/internal/storage"
 )
+
+// Dispatcher enqueues outbox notifications after a report enters DISPATCHED.
+// Errors are handled best-effort so notification failures never revert or corrupt report status.
+type Dispatcher interface {
+	EnqueueDispatched(ctx context.Context, rep Report) error
+}
 
 // IncomingAttachment describes a BEFORE photo or video file stream submitted during report creation.
 type IncomingAttachment struct {
@@ -70,6 +77,8 @@ type Service struct {
 	uploadMaxBytes      int64
 	uploadVideoMaxBytes int64
 	uploadMaxFiles      int
+	dispatcher          Dispatcher
+	logger              *slog.Logger
 }
 
 // NewService constructs a Report service.
@@ -107,6 +116,25 @@ func (s *Service) WithVideoMaxBytes(n int64) *Service {
 		s.uploadVideoMaxBytes = n
 	}
 	return s
+}
+
+// WithDispatcher attaches a best-effort outbox dispatcher notified after DISPATCHED transitions commit.
+func (s *Service) WithDispatcher(d Dispatcher, logger *slog.Logger) *Service {
+	s.dispatcher = d
+	s.logger = logger
+	return s
+}
+
+func (s *Service) notifyDispatchedBestEffort(ctx context.Context, rep Report) {
+	if s.dispatcher == nil || rep.Status != StatusDispatched {
+		return
+	}
+	if err := s.dispatcher.EnqueueDispatched(ctx, rep); err != nil && s.logger != nil {
+		s.logger.WarnContext(ctx, "dispatch outbox enqueue failed; report remains DISPATCHED",
+			slog.String("report_id", rep.ID),
+			slog.String("error", err.Error()),
+		)
+	}
 }
 
 // UploadVideoMaxBytes returns the configured per-video upload size limit in bytes.
@@ -516,7 +544,7 @@ func (s *Service) ApplyAIClassification(ctx context.Context, in AIClassification
 		return false, Report{}, &ValidationError{Fields: errs}
 	}
 
-	return s.store.ApplyAIClassificationTx(ctx, AIClassificationTxInput{
+	applied, rep, err := s.store.ApplyAIClassificationTx(ctx, AIClassificationTxInput{
 		ReportID:         strings.TrimSpace(in.ReportID),
 		LocationCategory: cat,
 		PriorityScore:    in.PriorityScore,
@@ -524,6 +552,13 @@ func (s *Service) ApplyAIClassification(ctx context.Context, in AIClassification
 		PriorityReason:   reason,
 		Now:              s.clk.Now(),
 	}, s.slaPolicy)
+	if err != nil {
+		return false, Report{}, err
+	}
+	if applied {
+		s.notifyDispatchedBestEffort(ctx, rep)
+	}
+	return applied, rep, nil
 }
 
 // AdminSetClassification validates and applies a manual classification or AI override by an ADMIN ([D-25]).
@@ -561,7 +596,7 @@ func (s *Service) AdminSetClassification(ctx context.Context, caller auth.User, 
 		return Report{}, &ValidationError{Fields: errs}
 	}
 
-	return s.store.AdminSetClassificationTx(ctx, AdminClassificationTxInput{
+	rep, err := s.store.AdminSetClassificationTx(ctx, AdminClassificationTxInput{
 		ReportID:         strings.TrimSpace(in.ReportID),
 		AdminUserID:      caller.ID,
 		LocationCategory: cat,
@@ -569,6 +604,11 @@ func (s *Service) AdminSetClassification(ctx context.Context, caller auth.User, 
 		Reason:           reason,
 		Now:              s.clk.Now(),
 	}, s.slaPolicy)
+	if err != nil {
+		return Report{}, err
+	}
+	s.notifyDispatchedBestEffort(ctx, rep)
+	return rep, nil
 }
 
 // Claim atomically claims a DISPATCHED report for technicianID (used by both Web and Telegram flows).
@@ -642,6 +682,71 @@ func (s *Service) CompleteByUser(ctx context.Context, caller auth.User, reportID
 	return s.store.CompleteTx(ctx, strings.TrimSpace(reportID), techID, &uid, note, s.clk.Now())
 }
 
+// StartWorkByTechnician transitions ASSIGNED -> IN_PROGRESS for a Telegram-only technician (no web account).
+// Activity, onboarding, and assignee checks run under row locks inside StartWorkTx.
+func (s *Service) StartWorkByTechnician(ctx context.Context, technicianID string, reportID string) (Report, error) {
+	if !IsValidUUID(reportID) {
+		return Report{}, ErrReportNotFound
+	}
+	if !IsValidUUID(technicianID) {
+		return Report{}, ErrTechnicianNotActive
+	}
+	return s.store.StartWorkTx(ctx, strings.TrimSpace(reportID), strings.TrimSpace(technicianID), nil, s.clk.Now())
+}
+
+// CompleteByTechnician transitions IN_PROGRESS -> COMPLETED for a Telegram-only technician,
+// returning ErrAfterPhotoRequired when no AFTER photo has been committed yet.
+func (s *Service) CompleteByTechnician(ctx context.Context, technicianID string, reportID string) (Report, error) {
+	if !IsValidUUID(reportID) {
+		return Report{}, ErrReportNotFound
+	}
+	if !IsValidUUID(technicianID) {
+		return Report{}, ErrTechnicianNotActive
+	}
+	return s.store.CompleteTx(ctx, strings.TrimSpace(reportID), strings.TrimSpace(technicianID), nil, "Perbaikan selesai dengan bukti foto After (Telegram).", s.clk.Now())
+}
+
+// GetForTechnician returns a report if the (already verified active) technician is its current assignee,
+// or the report is DISPATCHED in the technician's specialization. Same rule as authorizeView for web technicians.
+func (s *Service) GetForTechnician(ctx context.Context, technicianID string, specialization string, reportID string) (Report, error) {
+	if !IsValidUUID(reportID) || !IsValidUUID(technicianID) {
+		return Report{}, ErrReportNotFound
+	}
+	rep, err := s.store.GetByID(ctx, reportID, s.clk.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	if rep.AssignedTechnicianID != nil && *rep.AssignedTechnicianID == technicianID &&
+		(rep.Status == StatusAssigned || rep.Status == StatusInProgress) {
+		if ok, err := s.store.HasActiveAssignment(ctx, rep.ID, technicianID); err == nil && ok {
+			return rep, nil
+		}
+	}
+	if rep.Status == StatusDispatched && rep.LocationCategory != nil && *rep.LocationCategory == specialization {
+		return rep, nil
+	}
+	return Report{}, ErrForbiddenReportAccess
+}
+
+// ListActiveForTechnician returns the technician's ASSIGNED and IN_PROGRESS reports.
+func (s *Service) ListActiveForTechnician(ctx context.Context, technicianID string) ([]Report, error) {
+	if !IsValidUUID(technicianID) {
+		return nil, ErrTechnicianNotActive
+	}
+	tid := strings.TrimSpace(technicianID)
+	all, _, err := s.store.List(ctx, ListFilter{AssignedTechnicianID: &tid, Page: 1, PageSize: 100, Now: s.clk.Now()})
+	if err != nil {
+		return nil, err
+	}
+	active := make([]Report, 0, len(all))
+	for _, r := range all {
+		if r.Status == StatusAssigned || r.Status == StatusInProgress {
+			active = append(active, r)
+		}
+	}
+	return active, nil
+}
+
 // RejectByAdmin transitions a SUBMITTED, NEEDS_REVIEW, or DISPATCHED report to REJECTED with a mandatory reason.
 func (s *Service) RejectByAdmin(ctx context.Context, caller auth.User, reportID string, reason string) (Report, error) {
 	if caller.Role != auth.RoleAdmin {
@@ -669,7 +774,12 @@ func (s *Service) ReassignByAdmin(ctx context.Context, caller auth.User, reportI
 	if !IsValidUUID(reportID) {
 		return Report{}, ErrReportNotFound
 	}
-	return s.store.ReassignTx(ctx, strings.TrimSpace(reportID), caller.ID, strings.TrimSpace(reason), s.clk.Now())
+	rep, err := s.store.ReassignTx(ctx, strings.TrimSpace(reportID), caller.ID, strings.TrimSpace(reason), s.clk.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	s.notifyDispatchedBestEffort(ctx, rep)
+	return rep, nil
 }
 
 // ReopenByAdmin transitions a COMPLETED report back to DISPATCHED with a mandatory reason.
@@ -688,7 +798,12 @@ func (s *Service) ReopenByAdmin(ctx context.Context, caller auth.User, reportID 
 			},
 		}
 	}
-	return s.store.ReopenTx(ctx, strings.TrimSpace(reportID), caller.ID, trimmedReason, s.clk.Now())
+	rep, err := s.store.ReopenTx(ctx, strings.TrimSpace(reportID), caller.ID, trimmedReason, s.clk.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	s.notifyDispatchedBestEffort(ctx, rep)
+	return rep, nil
 }
 
 func (s *Service) authorizeView(ctx context.Context, caller auth.User, rep Report) error {

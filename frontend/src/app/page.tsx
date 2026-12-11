@@ -149,15 +149,15 @@ export default function HomePage() {
               </div>
 
               <div className="md:col-span-5">
-                <div className="overflow-hidden rounded-2xl border-2 border-white/25 bg-cream shadow-sm">
+                <div className="overflow-hidden rounded-2xl border-2 border-white/30 bg-white p-4 shadow-sm sm:p-5">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src="/images/campus-hero.jpg"
-                    alt="Ilustrasi gedung perkuliahan dan halaman kampus Telkom University"
-                    width={1200}
-                    height={896}
+                    src="/images/logo-ilapor.jpg"
+                    alt="Logo resmi iLapor: Laporkan Kerusakan Fasilitas Kampus dengan Mudah"
+                    width={1536}
+                    height={1024}
                     fetchPriority="high"
-                    className="aspect-[4/3] w-full object-cover"
+                    className="aspect-[3/2] w-full object-contain"
                   />
                 </div>
               </div>

@@ -5,6 +5,9 @@ export const metadata: Metadata = {
   title: "iLapor Tel-U: Layanan Pelaporan Fasilitas Kampus",
   description:
     "Laporkan kerusakan ruang kelas dan infrastruktur kampus Telkom University dengan foto atau video.",
+  icons: {
+    icon: "/images/logo-il.jpg",
+  },
 };
 
 export default function RootLayout({

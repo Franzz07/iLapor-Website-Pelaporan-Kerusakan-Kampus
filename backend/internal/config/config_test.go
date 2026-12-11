@@ -144,6 +144,55 @@ func TestLoadFromLookup(t *testing.T) {
 			},
 			wantErr: "unsupported AI_PROVIDER",
 		},
+		{
+			name: "telegram enabled without token loads safely and never leaks token in SafeSummary",
+			env: map[string]string{
+				"DATABASE_URL":           "postgres://user:pass@postgres:5432/ilapor",
+				"TELEGRAM_ENABLED":       "true",
+				"TELEGRAM_POLL_TIMEOUT":  "25s",
+				"TELEGRAM_LINK_CODE_TTL": "12h",
+			},
+			check: func(t *testing.T, cfg Config) {
+				if !cfg.TelegramEnabled {
+					t.Error("expected TelegramEnabled=true")
+				}
+				if cfg.TelegramBotToken != "" {
+					t.Error("expected empty TelegramBotToken")
+				}
+				if cfg.TelegramPollTimeout != 25*time.Second {
+					t.Errorf("TelegramPollTimeout = %s, want 25s", cfg.TelegramPollTimeout)
+				}
+				if cfg.TelegramLinkCodeTTL != 12*time.Hour {
+					t.Errorf("TelegramLinkCodeTTL = %s, want 12h", cfg.TelegramLinkCodeTTL)
+				}
+				summary := cfg.SafeSummary()
+				if summary["telegram_token_set"] != false {
+					t.Errorf("expected telegram_token_set=false, got %v", summary["telegram_token_set"])
+				}
+			},
+		},
+		{
+			name: "telegram bot token never leaked in SafeSummary",
+			env: map[string]string{
+				"DATABASE_URL":       "postgres://user:pass@postgres:5432/ilapor",
+				"TELEGRAM_ENABLED":   "true",
+				"TELEGRAM_BOT_TOKEN": "123456789:DummyTelegramBotSecretForUnitTest",
+			},
+			check: func(t *testing.T, cfg Config) {
+				summary := cfg.SafeSummary()
+				if summary["telegram_token_set"] != true {
+					t.Errorf("expected telegram_token_set=true, got %v", summary["telegram_token_set"])
+				}
+				if _, exists := summary["telegram_bot_token"]; exists {
+					t.Fatal("SafeSummary must never expose telegram_bot_token key")
+				}
+				for k, v := range summary {
+					if s, ok := v.(string); ok && strings.Contains(s, "DummyTelegramBotSecretForUnitTest") {
+						t.Fatalf("SafeSummary leaked TELEGRAM_BOT_TOKEN in key %q", k)
+					}
+				}
+			},
+		},
 	}
 
 	for _, tt := range tests {

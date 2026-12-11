@@ -177,4 +177,5 @@ type CreateRecord struct {
 	Source                 string
 	UploadedByUserID       *string
 	UploadedByTechnicianID *string
+	TelegramFileID         *string
 }

@@ -45,16 +45,19 @@ type Config struct {
 	JobReaperInterval       time.Duration
 
 	// External integration flags & AI job runner settings
-	AIProvider      string
-	AITimeout       time.Duration
-	AIMaxAttempts   int
-	AIRetryBase     time.Duration
-	AIRetryMax      time.Duration
-	AIJobLease      time.Duration
-	AIPollInterval  time.Duration
-	GeminiAPIKey    string
-	GeminiModel     string
-	TelegramEnabled bool
+	AIProvider          string
+	AITimeout           time.Duration
+	AIMaxAttempts       int
+	AIRetryBase         time.Duration
+	AIRetryMax          time.Duration
+	AIJobLease          time.Duration
+	AIPollInterval      time.Duration
+	GeminiAPIKey        string
+	GeminiModel         string
+	TelegramEnabled     bool
+	TelegramBotToken    string
+	TelegramPollTimeout time.Duration
+	TelegramLinkCodeTTL time.Duration
 
 	// SLA 24/7 calendar policy durations (configurable via env for demo)
 	SLAManualReview time.Duration
@@ -162,6 +165,9 @@ func LoadFromLookup(lookup LookupFunc) (Config, error) {
 		GeminiAPIKey:            getStr("GEMINI_API_KEY", ""),
 		GeminiModel:             getStr("GEMINI_MODEL", "gemini-3.8-flash"),
 		TelegramEnabled:         strings.EqualFold(getStr("TELEGRAM_ENABLED", "false"), "true"),
+		TelegramBotToken:        getStr("TELEGRAM_BOT_TOKEN", ""),
+		TelegramPollTimeout:     getDur("TELEGRAM_POLL_TIMEOUT", 30*time.Second),
+		TelegramLinkCodeTTL:     getDur("TELEGRAM_LINK_CODE_TTL", 24*time.Hour),
 		SLAManualReview:         getDur("SLA_MANUAL_REVIEW", 15*time.Minute),
 		SLAP5Response:           getDur("SLA_P5_RESPONSE", 15*time.Minute),
 		SLAP5Resolution:         getDur("SLA_P5_RESOLUTION", 24*time.Hour),
@@ -236,6 +242,8 @@ func (c Config) SafeSummary() map[string]any {
 		"gemini_model":           c.GeminiModel,
 		"gemini_api_key_set":     c.GeminiAPIKey != "",
 		"telegram_enabled":       c.TelegramEnabled,
+		"telegram_token_set":     c.TelegramBotToken != "",
+		"telegram_poll_timeout":  c.TelegramPollTimeout.String(),
 		"database_configured":    c.DatabaseURL != "",
 	}
 }

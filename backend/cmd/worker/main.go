@@ -18,14 +18,19 @@ import (
 
 	"ilapor/backend/internal/analysis"
 	"ilapor/backend/internal/analysis/gemini"
+	"ilapor/backend/internal/attachment"
 	"ilapor/backend/internal/config"
+	"ilapor/backend/internal/dispatch"
 	"ilapor/backend/internal/jobs"
+	"ilapor/backend/internal/notification"
 	"ilapor/backend/internal/platform/clock"
 	"ilapor/backend/internal/platform/database"
 	"ilapor/backend/internal/platform/httpx"
 	"ilapor/backend/internal/platform/logging"
 	"ilapor/backend/internal/report"
 	"ilapor/backend/internal/storage"
+	"ilapor/backend/internal/technician"
+	"ilapor/backend/internal/telegram"
 )
 
 // ReadinessPinger abstracts database ping for worker status inspection.
@@ -234,9 +239,20 @@ func main() {
 		P1Response:   cfg.SLAP1Response,
 		P1Resolution: cfg.SLAP1Resolution,
 	}
+	techRepo := technician.NewRepository(db.Pool())
+	techSvc := technician.NewService(techRepo).
+		WithClock(clk).
+		WithLinkCodeTTL(cfg.TelegramLinkCodeTTL)
+	attRepo := attachment.NewRepository(db)
+	attSvc := attachment.NewService(attRepo, store, cfg.UploadMaxBytes, cfg.UploadMaxFiles).
+		WithVideoMaxBytes(cfg.UploadVideoMaxBytes)
+	outboxRepo := notification.NewRepository(db, clk)
+	dispatcher := dispatch.NewService(techSvc, outboxRepo, logger)
+
 	repRepo := report.NewRepository(db)
 	repSvc := report.NewService(repRepo, store, clk, slaPolicy, cfg.UploadMaxBytes, cfg.UploadMaxFiles).
-		WithVideoMaxBytes(cfg.UploadVideoMaxBytes)
+		WithVideoMaxBytes(cfg.UploadVideoMaxBytes).
+		WithDispatcher(dispatcher, logger)
 
 	jobRepo := jobs.NewRepository(db, clk)
 	analysisRepo := analysis.NewRepository(db)
@@ -290,6 +306,46 @@ func main() {
 			)
 			aiRunner.RunReaperLoop(ctx)
 		}()
+	}
+
+	if cfg.TelegramEnabled && strings.TrimSpace(cfg.TelegramBotToken) == "" {
+		logger.Warn("TELEGRAM_ENABLED is true but TELEGRAM_BOT_TOKEN is empty; skipping telegram outbox and poller roles")
+	} else if cfg.TelegramEnabled {
+		// Separate HTTP/1.1 clients isolate long-polling getUpdates from large multipart photo uploads.
+		pollerClient := telegram.NewClient(cfg.TelegramBotToken, telegram.WithHTTPClient(
+			telegram.DefaultHTTPClient(cfg.TelegramPollTimeout+20*time.Second),
+		))
+		outboxClient := telegram.NewClient(cfg.TelegramBotToken, telegram.WithHTTPClient(
+			telegram.DefaultHTTPClient(60*time.Second),
+		))
+
+		if hasRole("outbox") {
+			outboxSender := telegram.NewOutboxSender(outboxClient, store, cfg.UploadMaxBytes, logger)
+			outboxRunner := notification.NewRunner(outboxRepo, outboxSender, logger, notification.RunnerConfig{
+				WorkerID: jobs.NewWorkerID(),
+			})
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				logger.Info("starting worker telegram outbox delivery role")
+				outboxRunner.RunLoop(ctx)
+			}()
+		}
+
+		if hasRole("telegram") {
+			tgHandler := telegram.NewHandler(outboxClient, techSvc, repSvc, attSvc, outboxRepo, store, cfg.UploadMaxBytes, logger)
+			tgPoller := telegram.NewPoller(db, pollerClient, tgHandler, logger, telegram.PollerConfig{
+				PollTimeout: cfg.TelegramPollTimeout,
+			})
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				logger.Info("starting worker singleton telegram long poller role",
+					slog.String("poll_timeout", cfg.TelegramPollTimeout.String()),
+				)
+				tgPoller.Run(ctx)
+			}()
+		}
 	}
 
 	<-ctx.Done()

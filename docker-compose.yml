@@ -37,8 +37,10 @@ services:
       UPLOAD_MAX_VIDEO_BYTES: ${UPLOAD_MAX_VIDEO_BYTES:-26214400}
       UPLOAD_MAX_FILES: ${UPLOAD_MAX_FILES:-5}
       APP_PUBLIC_ORIGINS: ${APP_PUBLIC_ORIGINS:-http://localhost:3000}
-      # Least-privilege: API process never calls Gemini directly; only worker needs GEMINI_API_KEY
+      # Least-privilege: API process never calls Gemini or Telegram directly; only worker needs external API credentials
       GEMINI_API_KEY: ""
+      TELEGRAM_BOT_TOKEN: ""
+      TELEGRAM_LINK_CODE_TTL: ${TELEGRAM_LINK_CODE_TTL:-24h}
     volumes:
       - uploads_data:/data/uploads
     depends_on:
@@ -82,6 +84,9 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.8-flash}
       TELEGRAM_ENABLED: ${TELEGRAM_ENABLED:-false}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_POLL_TIMEOUT: ${TELEGRAM_POLL_TIMEOUT:-30s}
+      TELEGRAM_LINK_CODE_TTL: ${TELEGRAM_LINK_CODE_TTL:-24h}
     volumes:
       - uploads_data:/data/uploads
     depends_on:

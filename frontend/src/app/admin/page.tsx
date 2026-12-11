@@ -10,7 +10,10 @@ import {
   LocationCategory,
   ReportItem,
   StatusHistoryEntry,
+  TechnicianLinkCodeIssue,
   TechnicianProfile,
+  TelegramGroupItem,
+  TelegramGroupPurpose,
 } from "@/lib/api";
 import { TopNavbar } from "@/components/navbar";
 import { CrimsonArcsBackdrop } from "@/components/campus-visuals";
@@ -73,6 +76,24 @@ export default function AdminDashboardPage() {
   const [newTechName, setNewTechName] = useState("");
   const [newTechSpec, setNewTechSpec] = useState<LocationCategory>("CLASSROOM");
   const [creatingTech, setCreatingTech] = useState(false);
+  const [confirmDeleteTechId, setConfirmDeleteTechId] = useState<string | null>(null);
+  const [deletingTechId, setDeletingTechId] = useState<string | null>(null);
+  const [issuingLinkFor, setIssuingLinkFor] = useState<string | null>(null);
+  const [issuedLinkCode, setIssuedLinkCode] = useState<{
+    techName: string;
+    issue: TechnicianLinkCodeIssue;
+  } | null>(null);
+  const [copiedCommand, setCopiedCommand] = useState(false);
+
+  // Telegram groups management state
+  const [tgGroups, setTgGroups] = useState<TelegramGroupItem[]>([]);
+  const [loadingGroups, setLoadingGroups] = useState(false);
+  const [groupChatIDInput, setGroupChatIDInput] = useState("");
+  const [groupTitleInput, setGroupTitleInput] = useState("");
+  const [groupPurposeInput, setGroupPurposeInput] =
+    useState<TelegramGroupPurpose>("TECHNICIAN_GROUP");
+  const [groupSpecInput, setGroupSpecInput] = useState<LocationCategory>("CLASSROOM");
+  const [savingGroup, setSavingGroup] = useState(false);
 
   // Alerts
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -126,6 +147,18 @@ export default function AdminDashboardPage() {
     }
   }, []);
 
+  const loadTelegramGroups = useCallback(async () => {
+    setLoadingGroups(true);
+    try {
+      const list = await api.listTelegramGroups();
+      setTgGroups(list);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal memuat konfigurasi grup Telegram.");
+    } finally {
+      setLoadingGroups(false);
+    }
+  }, []);
+
   const loadReportDetail = useCallback(async (reportId: string) => {
     setLoadingDetail(true);
     try {
@@ -166,6 +199,7 @@ export default function AdminDashboardPage() {
         setAuthChecking(false);
         void loadReports(1, "", "", "", "");
         void loadTechnicians();
+        void loadTelegramGroups();
       })
       .catch(() => {
         if (active) router.replace("/login");
@@ -173,7 +207,19 @@ export default function AdminDashboardPage() {
     return () => {
       active = false;
     };
-  }, [router, loadReports, loadTechnicians]);
+  }, [router, loadReports, loadTechnicians, loadTelegramGroups]);
+
+  useEffect(() => {
+    if (!issuedLinkCode && !confirmDeleteTechId) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        setIssuedLinkCode(null);
+        setConfirmDeleteTechId(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [issuedLinkCode, confirmDeleteTechId]);
 
   const summaryCounts = useMemo(() => {
     const counts = {
@@ -310,6 +356,26 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handleDeleteTechnician = async (tech: TechnicianProfile) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setDeletingTechId(tech.id);
+    try {
+      await api.deleteTechnician(tech.id);
+      if (issuedLinkCode?.issue.technician_id === tech.id) {
+        setIssuedLinkCode(null);
+      }
+      setConfirmDeleteTechId(null);
+      setSuccessMsg(`Teknisi ${tech.full_name} berhasil dihapus.`);
+      await loadTechnicians();
+    } catch (err) {
+      setConfirmDeleteTechId(null);
+      setErrorMsg(err instanceof Error ? err.message : "Gagal menghapus teknisi.");
+    } finally {
+      setDeletingTechId(null);
+    }
+  };
+
   const handleChangeTechSpecialization = async (
     tech: TechnicianProfile,
     nextSpec: LocationCategory
@@ -326,6 +392,79 @@ export default function AdminDashboardPage() {
       await loadTechnicians();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal mengubah spesialisasi teknisi.");
+    }
+  };
+
+  const handleGenerateLinkCode = async (tech: TechnicianProfile) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setCopiedCommand(false);
+    setIssuingLinkFor(tech.id);
+    try {
+      const issue = await api.createTechnicianLinkCode(tech.id);
+      setIssuedLinkCode({ techName: tech.full_name, issue });
+      setSuccessMsg(`Kode aktivasi Telegram untuk ${tech.full_name} berhasil dibuat.`);
+      await loadTechnicians();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Gagal membuat kode aktivasi Telegram teknisi."
+      );
+    } finally {
+      setIssuingLinkFor(null);
+    }
+  };
+
+  const handleCopyStartCommand = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(`/start ${code}`);
+      setCopiedCommand(true);
+    } catch {
+      setErrorMsg("Browser tidak mengizinkan salin otomatis. Salin perintah secara manual.");
+    }
+  };
+
+  const handleSaveTelegramGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    const parsedChatID = Number(groupChatIDInput.trim());
+    if (!Number.isSafeInteger(parsedChatID) || parsedChatID === 0) {
+      setErrorMsg("Chat ID grup Telegram harus berupa bilangan bulat valid (contoh: -1001234567890).");
+      return;
+    }
+
+    setSavingGroup(true);
+    try {
+      const saved = await api.upsertTelegramGroup({
+        chat_id: parsedChatID,
+        title: groupTitleInput.trim(),
+        purpose: groupPurposeInput,
+        specialization: groupPurposeInput === "TECHNICIAN_GROUP" ? groupSpecInput : undefined,
+        is_active: true,
+      });
+      setSuccessMsg(`Konfigurasi grup Telegram "${saved.title}" (${saved.chat_id}) disimpan.`);
+      setGroupChatIDInput("");
+      setGroupTitleInput("");
+      await loadTelegramGroups();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal menyimpan grup Telegram.");
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleToggleTelegramGroupActive = async (grp: TelegramGroupItem) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const updated = await api.updateTelegramGroup(grp.id, { is_active: !grp.is_active });
+      setSuccessMsg(
+        `Grup "${updated.title}" diubah menjadi ${updated.is_active ? "Aktif" : "Nonaktif"}.`
+      );
+      await loadTelegramGroups();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mengubah status grup Telegram.");
     }
   };
 
@@ -457,7 +596,54 @@ export default function AdminDashboardPage() {
         )}
 
         {activeSection === "technicians" ? (
-          <div className="grid gap-7 lg:grid-cols-12">
+          <div className="space-y-7">
+            {issuedLinkCode && (
+              <section
+                role="region"
+                aria-label="Kode Aktivasi Telegram Teknisi"
+                className="rounded-3xl border-2 border-crimson bg-blush/70 p-5 shadow-sm sm:p-6"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="text-base font-extrabold text-crimson-dark">
+                      Kode Aktivasi Sekali Pakai: {issuedLinkCode.techName}
+                    </h2>
+                    <p className="mt-1 text-xs font-medium text-ink">
+                      Kode ini hanya ditampilkan satu kali. Minta teknisi mengirim perintah berikut
+                      melalui chat pribadi (DM) ke bot Telegram iLapor:
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIssuedLinkCode(null)}
+                    className="min-h-[44px] rounded-xl border border-crimson bg-white px-3.5 py-2 text-xs font-bold text-crimson-dark hover:bg-blush"
+                  >
+                    Tutup (Esc)
+                  </button>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-fieldline bg-white px-4 py-3">
+                  <code className="text-base font-extrabold tracking-wide text-ink">
+                    /start {issuedLinkCode.issue.code}
+                  </code>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyStartCommand(issuedLinkCode.issue.code)}
+                      className="min-h-[44px] rounded-xl bg-ink px-4 py-2 text-xs font-extrabold text-white transition-colors hover:bg-crimson-dark"
+                    >
+                      {copiedCommand ? "Perintah Disalin" : "Salin Perintah"}
+                    </button>
+                  </div>
+                </div>
+                <p className="mt-2.5 text-xs font-semibold text-muted">
+                  Berlaku hingga: {formatJakartaDate(issuedLinkCode.issue.expires_at)} WIB. Kode
+                  otomatis hangus setelah dipakai sekali.
+                </p>
+              </section>
+            )}
+
+            <div className="grid gap-7 lg:grid-cols-12">
             {/* Create Technician Form with Visual Specialization Cards */}
             <section className="lg:col-span-5">
               <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
@@ -610,8 +796,23 @@ export default function AdminDashboardPage() {
                               >
                                 {tech.is_active ? "Aktif" : "Nonaktif"}
                               </span>
+                              <span
+                                className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold ${
+                                  tech.telegram_user_id
+                                    ? "border-[#0284C7] bg-[#E0F2FE] text-[#075985]"
+                                    : "border-[#D97706] bg-[#FEF3C7] text-[#92400E]"
+                                }`}
+                              >
+                                {tech.telegram_user_id
+                                  ? tech.telegram_username
+                                    ? `Telegram @${tech.telegram_username}`
+                                    : "Telegram Terhubung"
+                                  : "Belum Terhubung Telegram"}
+                              </span>
                             </div>
-                            <div className="mt-0.5 text-xs text-muted">Kanal Telegram Bot</div>
+                            <div className="mt-0.5 text-xs text-muted">
+                              Status onboarding: {tech.onboarding_status}
+                            </div>
                             <div className="mt-1.5">
                               <CategoryBadge category={tech.specialization} />
                             </div>
@@ -619,6 +820,18 @@ export default function AdminDashboardPage() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={!tech.is_active || issuingLinkFor === tech.id}
+                            onClick={() => void handleGenerateLinkCode(tech)}
+                            className="min-h-[44px] rounded-xl bg-crimson px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-crimson-dark disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {issuingLinkFor === tech.id
+                              ? "Membuat Kode..."
+                              : tech.telegram_user_id
+                              ? "Buat Kode Tautan Ulang"
+                              : "Buat Kode Aktivasi"}
+                          </button>
                           <select
                             aria-label={`Ubah spesialisasi ${tech.full_name}`}
                             value={tech.specialization}
@@ -644,6 +857,34 @@ export default function AdminDashboardPage() {
                           >
                             {tech.is_active ? "Nonaktifkan" : "Aktifkan"}
                           </button>
+                          {confirmDeleteTechId === tech.id ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={deletingTechId === tech.id}
+                                onClick={() => void handleDeleteTechnician(tech)}
+                                className="min-h-[44px] rounded-xl bg-crimson px-3.5 py-2 text-xs font-extrabold text-white transition-colors hover:bg-crimson-dark disabled:opacity-50"
+                              >
+                                {deletingTechId === tech.id ? "Menghapus..." : "Yakin Hapus"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingTechId === tech.id}
+                                onClick={() => setConfirmDeleteTechId(null)}
+                                className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3 py-2 text-xs font-bold text-ink hover:bg-stonewarm disabled:opacity-50"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteTechId(tech.id)}
+                              className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3.5 py-2 text-xs font-bold text-ink transition-colors hover:border-crimson hover:bg-blush hover:text-crimson-dark"
+                            >
+                              Hapus
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))
@@ -651,6 +892,172 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
             </section>
+          </div>
+
+          {/* Telegram Groups Configuration */}
+          <div className="grid gap-7 lg:grid-cols-12">
+            <section className="lg:col-span-5">
+              <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
+                <h2 className="text-base font-extrabold text-ink">Konfigurasi Grup Telegram</h2>
+                <p className="mt-1 text-xs text-muted">
+                  Masukkan Bot ke grup Telegram teknisi, lalu admin grup mengetik perintah{" "}
+                  <code className="font-bold text-ink">/chatid</code> untuk mendapatkan Chat ID.
+                </p>
+
+                <form onSubmit={(e) => void handleSaveTelegramGroup(e)} className="mt-4 space-y-4">
+                  <div>
+                    <label htmlFor="tg_group_chat_id" className="block text-xs font-extrabold text-ink">
+                      Chat ID Grup Telegram *
+                    </label>
+                    <input
+                      id="tg_group_chat_id"
+                      type="text"
+                      inputMode="numeric"
+                      required
+                      value={groupChatIDInput}
+                      onChange={(e) => setGroupChatIDInput(e.target.value)}
+                      placeholder="Contoh: -1001234567890"
+                      className="mt-1.5 block min-h-[46px] w-full rounded-xl border border-fieldline bg-cream px-3.5 py-2.5 text-sm text-ink placeholder:text-muted focus:border-crimson focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="tg_group_title" className="block text-xs font-extrabold text-ink">
+                      Nama Grup *
+                    </label>
+                    <input
+                      id="tg_group_title"
+                      type="text"
+                      required
+                      value={groupTitleInput}
+                      onChange={(e) => setGroupTitleInput(e.target.value)}
+                      placeholder="Contoh: Grup Teknisi Ruang Kelas"
+                      className="mt-1.5 block min-h-[46px] w-full rounded-xl border border-fieldline bg-cream px-3.5 py-2.5 text-sm text-ink placeholder:text-muted focus:border-crimson focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label htmlFor="tg_group_purpose" className="block text-xs font-extrabold text-ink">
+                        Peruntukan *
+                      </label>
+                      <select
+                        id="tg_group_purpose"
+                        value={groupPurposeInput}
+                        onChange={(e) =>
+                          setGroupPurposeInput(e.target.value as TelegramGroupPurpose)
+                        }
+                        className="mt-1.5 block min-h-[46px] w-full rounded-xl border border-fieldline bg-cream px-3 py-2.5 text-xs font-semibold text-ink focus:border-crimson focus:bg-white focus:outline-none"
+                      >
+                        <option value="TECHNICIAN_GROUP">Grup Teknisi</option>
+                        <option value="ADMIN_ALERT">Alert Admin</option>
+                        <option value="ESCALATION">Eskalasi SLA</option>
+                      </select>
+                    </div>
+
+                    {groupPurposeInput === "TECHNICIAN_GROUP" && (
+                      <div>
+                        <label htmlFor="tg_group_spec" className="block text-xs font-extrabold text-ink">
+                          Spesialisasi *
+                        </label>
+                        <select
+                          id="tg_group_spec"
+                          value={groupSpecInput}
+                          onChange={(e) =>
+                            setGroupSpecInput(e.target.value as LocationCategory)
+                          }
+                          className="mt-1.5 block min-h-[46px] w-full rounded-xl border border-fieldline bg-cream px-3 py-2.5 text-xs font-semibold text-ink focus:border-crimson focus:bg-white focus:outline-none"
+                        >
+                          <option value="CLASSROOM">Ruang Kelas</option>
+                          <option value="PUBLIC_INFRASTRUCTURE">Infrastruktur Umum</option>
+                        </select>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={savingGroup}
+                    className="min-h-[48px] w-full rounded-xl bg-ink px-4 py-3 text-sm font-extrabold text-white transition-colors hover:bg-crimson-dark disabled:opacity-50"
+                  >
+                    {savingGroup ? "Menyimpan Grup..." : "Simpan Konfigurasi Grup"}
+                  </button>
+                </form>
+              </div>
+            </section>
+
+            <section className="lg:col-span-7">
+              <div className="rounded-3xl border border-line bg-white p-5 shadow-sm sm:p-6">
+                <div className="flex items-center justify-between border-b border-line pb-4">
+                  <h2 className="text-base font-extrabold text-ink">
+                    Grup Telegram Terdaftar ({tgGroups.length})
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => void loadTelegramGroups()}
+                    disabled={loadingGroups}
+                    className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3.5 py-2 text-xs font-bold text-ink hover:bg-stonewarm disabled:opacity-50"
+                  >
+                    {loadingGroups ? "Memuat..." : "Segarkan"}
+                  </button>
+                </div>
+
+                <div className="mt-4 space-y-3">
+                  {loadingGroups && tgGroups.length === 0 ? (
+                    <div className="py-8 text-center text-sm font-medium text-muted">
+                      Memuat daftar grup Telegram...
+                    </div>
+                  ) : tgGroups.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-fieldline px-4 py-8 text-center">
+                      <p className="text-sm font-bold text-ink">Belum ada grup Telegram terdaftar</p>
+                      <p className="mt-1 text-xs text-muted">
+                        Daftarkan Chat ID grup Ruang Kelas dan Infrastruktur Umum melalui formulir
+                        di samping agar notifikasi laporan terkirim ke teknisi.
+                      </p>
+                    </div>
+                  ) : (
+                    tgGroups.map((grp) => (
+                      <div
+                        key={grp.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line bg-cream/40 p-4"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-extrabold text-ink">{grp.title}</span>
+                            <span
+                              className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold ${
+                                grp.is_active
+                                  ? "border-[#10B981] bg-[#D1FAE5] text-[#065F46]"
+                                  : "border-crimson bg-blush text-crimson-dark"
+                              }`}
+                            >
+                              {grp.is_active ? "Aktif" : "Nonaktif"}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
+                            <code className="font-bold text-ink">{grp.chat_id}</code>
+                            <span>{grp.purpose}</span>
+                            {grp.specialization && <CategoryBadge category={grp.specialization} />}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleTelegramGroupActive(grp)}
+                          className={`min-h-[44px] rounded-xl border px-3.5 py-2 text-xs font-bold transition-colors ${
+                            grp.is_active
+                              ? "border-crimson bg-blush text-crimson-dark hover:bg-crimson hover:text-white"
+                              : "border-[#10B981] bg-[#D1FAE5] text-[#065F46] hover:bg-[#A7F3D0]"
+                          }`}
+                        >
+                          {grp.is_active ? "Nonaktifkan" : "Aktifkan"}
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </section>
+          </div>
           </div>
         ) : (
           <div className="grid gap-7 lg:grid-cols-12">

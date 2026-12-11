@@ -18,6 +18,8 @@ import (
 	"ilapor/backend/internal/attachment"
 	"ilapor/backend/internal/auth"
 	"ilapor/backend/internal/config"
+	"ilapor/backend/internal/dispatch"
+	"ilapor/backend/internal/notification"
 	"ilapor/backend/internal/platform/clock"
 	"ilapor/backend/internal/platform/database"
 	"ilapor/backend/internal/platform/httpx"
@@ -201,9 +203,14 @@ func NewHandler(logger *slog.Logger, cfg config.Config, db ReadinessPinger, stor
 		authHandler.RegisterRoutes(mux)
 
 		techRepo := technician.NewRepository(pool)
-		techSvc := technician.NewService(techRepo)
+		techSvc := technician.NewService(techRepo).
+			WithClock(clk).
+			WithLinkCodeTTL(cfg.TelegramLinkCodeTTL)
 		techHandler := technician.NewHandler(techSvc, authSvc, logger)
 		techHandler.RegisterRoutes(mux)
+
+		outboxRepo := notification.NewRepository(dbConn, clk)
+		dispatcher := dispatch.NewService(techSvc, outboxRepo, logger)
 
 		attRepo := attachment.NewRepository(dbConn)
 		attSvc := attachment.NewService(attRepo, store, cfg.UploadMaxBytes, cfg.UploadMaxFiles).
@@ -226,7 +233,8 @@ func NewHandler(logger *slog.Logger, cfg config.Config, db ReadinessPinger, stor
 		}
 		repRepo := report.NewRepository(dbConn)
 		repSvc := report.NewService(repRepo, store, clk, slaPolicy, cfg.UploadMaxBytes, cfg.UploadMaxFiles).
-			WithVideoMaxBytes(cfg.UploadVideoMaxBytes)
+			WithVideoMaxBytes(cfg.UploadVideoMaxBytes).
+			WithDispatcher(dispatcher, logger)
 		repHandler := report.NewHandler(repSvc, authSvc, logger)
 		repHandler.RegisterRoutes(mux)
 	}

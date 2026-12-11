@@ -214,7 +214,7 @@ func (a *Analyzer) Analyze(ctx context.Context, in analysis.Input) (analysis.Res
 		return analysis.Result{}, err
 	}
 	if !a.apiKeySet {
-		return analysis.Result{}, fmt.Errorf("%w: GEMINI_API_KEY is empty", analysis.ErrMissingAPIKey)
+		return analysis.Result{}, fmt.Errorf("%w: gemini API key is not configured", analysis.ErrMissingAPIKey)
 	}
 	if a.initErr != nil || a.client == nil {
 		return analysis.Result{}, fmt.Errorf("%w: %v", analysis.ErrMissingAPIKey, a.initErr)

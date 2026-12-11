@@ -124,7 +124,7 @@ func (r *Repository) SaveWithLimitTx(ctx context.Context, maxFiles int, rec Crea
 				}
 				return fmt.Errorf("lock technician for after attachment: %w", err)
 			}
-			if !techIsActive || techOnboarding == "DISABLED" {
+			if !techIsActive || techOnboarding != "ACTIVE" {
 				return ErrForbiddenReportAccess
 			}
 		}
@@ -192,15 +192,15 @@ func (r *Repository) SaveWithLimitTx(ctx context.Context, maxFiles int, rec Crea
 		err := tx.QueryRow(ctx, `
 			INSERT INTO report_attachments (
 				report_id, kind, storage_key, original_filename, mime_type,
-				size_bytes, sha256, source, uploaded_by_user_id, uploaded_by_technician_id
+				size_bytes, sha256, source, uploaded_by_user_id, uploaded_by_technician_id, telegram_file_id
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 			RETURNING id, report_id, kind, storage_key, COALESCE(original_filename, ''),
 			          mime_type, size_bytes, sha256, source,
 			          uploaded_by_user_id, uploaded_by_technician_id, created_at
 		`,
 			rec.ReportID, rec.Kind, rec.StorageKey, rec.OriginalFilename, rec.MimeType,
-			rec.SizeBytes, rec.SHA256, rec.Source, rec.UploadedByUserID, rec.UploadedByTechnicianID,
+			rec.SizeBytes, rec.SHA256, rec.Source, rec.UploadedByUserID, rec.UploadedByTechnicianID, rec.TelegramFileID,
 		).Scan(
 			&created.ID, &created.ReportID, &created.Kind, &created.StorageKey, &created.OriginalFilename,
 			&created.MimeType, &created.SizeBytes, &created.SHA256, &created.Source,

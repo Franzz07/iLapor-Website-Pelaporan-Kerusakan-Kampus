@@ -149,10 +149,33 @@ export interface TechnicianProfile {
   email?: string;
   full_name: string;
   specialization: LocationCategory;
+  telegram_user_id?: number;
+  telegram_username?: string;
+  has_active_link_code?: boolean;
+  link_code_expires_at?: string;
   is_active: boolean;
   onboarding_status: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface TechnicianLinkCodeIssue {
+  technician_id: string;
+  code: string;
+  expires_at: string;
+  instruction: string;
+}
+
+export type TelegramGroupPurpose = "TECHNICIAN_GROUP" | "ADMIN_ALERT" | "ESCALATION";
+
+export interface TelegramGroupItem {
+  id: string;
+  chat_id: number;
+  title: string;
+  purpose: TelegramGroupPurpose;
+  specialization?: LocationCategory;
+  is_active: boolean;
+  created_at: string;
 }
 
 export interface PaginationMeta {
@@ -402,6 +425,54 @@ export const api = {
       {
         method: "PATCH",
         body: JSON.stringify({ is_active }),
+      }
+    );
+    return res.data;
+  },
+  async deleteTechnician(id: string): Promise<void> {
+    await requestJson(`/api/v1/admin/technicians/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+  async createTechnicianLinkCode(id: string): Promise<TechnicianLinkCodeIssue> {
+    const res = await requestJson<{ data: TechnicianLinkCodeIssue }>(
+      `/api/v1/admin/technicians/${encodeURIComponent(id)}/link-code`,
+      {
+        method: "POST",
+      }
+    );
+    return res.data;
+  },
+  async listTelegramGroups(): Promise<TelegramGroupItem[]> {
+    const res = await requestJson<{ data: TelegramGroupItem[] }>("/api/v1/admin/telegram-groups");
+    return res.data || [];
+  },
+  async upsertTelegramGroup(payload: {
+    chat_id: number;
+    title: string;
+    purpose: TelegramGroupPurpose;
+    specialization?: LocationCategory;
+    is_active?: boolean;
+  }): Promise<TelegramGroupItem> {
+    const res = await requestJson<{ data: TelegramGroupItem }>("/api/v1/admin/telegram-groups", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    return res.data;
+  },
+  async updateTelegramGroup(
+    id: string,
+    payload: {
+      title?: string;
+      chat_id?: number;
+      is_active?: boolean;
+    }
+  ): Promise<TelegramGroupItem> {
+    const res = await requestJson<{ data: TelegramGroupItem }>(
+      `/api/v1/admin/telegram-groups/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
       }
     );
     return res.data;
