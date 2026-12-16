@@ -57,18 +57,6 @@ Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.
 
 ---
 
-## 3. Konfigurasi Environment
-
-1. Salin `.env.example` menjadi `.env`:
-   ```bash
-   cp .env.example .env
-   ```
-2. **Keamanan Rahasia:**
-   - File `.env` sudah masuk ke dalam `.gitignore` dan `.dockerignore` sehingga tidak akan pernah ter-commit ke Git atau masuk ke layer Docker image.
-   - Simpan `GEMINI_API_KEY` hanya di file `.env` lokal ketika menggunakan `AI_PROVIDER=gemini` (dapatkan API key resmi melalui Google AI Studio). Pada `docker-compose.yml`, `GEMINI_API_KEY` hanya diteruskan ke container `worker` (*least-privilege*); container `api` dan `frontend` tidak pernah memegang API key tersebut.
-   - Simpan `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_ENABLED=true` hanya di file `.env` lokal ketika mengaktifkan Bot Telegram pada Phase 5. Pada `docker-compose.yml`, `TELEGRAM_BOT_TOKEN` hanya diteruskan ke container `worker` (*least-privilege*); container `api` dipaksa `TELEGRAM_BOT_TOKEN=""`.
-   - Logger backend (`internal/platform/logging`) dan `jobs.SanitizeErrorMessage` secara otomatis menyensor atribut sensitif (`password`, `secret`, `token`, `api_key`, `x-goog-api-key`, `AIza...`, `database_url`, `cookie`) agar rahasia tidak pernah bocor ke log maupun kolom error database.
-
 ---
 ## 3. Cara Menjalankan & Menghentikan Aplikasi
 
