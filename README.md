@@ -2,8 +2,6 @@
 
 Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.js + TypeScript, Go API & Background Worker, PostgreSQL, Gemini AI, dan Telegram Bot).
 
-> **Status Saat Ini:** Phase 5: Telegram Bot Integration (Phase 0 sampai Phase 5 selesai: PostgreSQL Migration `000001` sampai `000003`, Auth & RBAC, Bukti Foto & Video Tervalidasi, Frontend Web Pelapor & Admin, PostgreSQL Job Queue `SKIP LOCKED` + Reaper, Google Gemini Vision AI Analyzer, serta **Telegram Bot Teknisi via Singleton Long Polling, Outbox Delivery, Onboarding Kode Sekali Pakai, dan Bukti Foto AFTER**).
-
 ---
 
 ## 1. Prasyarat Instalasi
@@ -28,17 +26,17 @@ Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.
 │   │   ├── config/                 # Pembaca & validator environment variable
 │   │   ├── platform/               # Database pool (pgx), HTTP middleware/error envelope, slog redaction, clock
 │   │   ├── storage/                # Abstraksi penyimpanan foto (shared volume /data/uploads)
-│   │   ├── auth/                   # (Phase 2) Autentikasi, session, RBAC
-│   │   ├── report/                 # (Phase 2) Domain laporan & state machine
-│   │   ├── attachment/             # (Phase 2) Validasi file & metadata foto Before/After
-│   │   ├── analysis/               # (Phase 2/4) Interface Analyzer, Runner, MockAnalyzer & subpaket gemini/
-│   │   ├── technician/             # (Phase 2/5) Teknisi, spesialisasi, grup Telegram
-│   │   ├── dispatch/               # (Phase 5) Routing laporan ke grup teknisi
-│   │   ├── telegram/               # (Phase 5) Long polling bot (advisory lock)
-│   │   ├── notification/           # (Phase 5/6) Outbox notifikasi
-│   │   ├── sla/                    # (Phase 6) Kalkulasi & scanner SLA kalender 24/7
-│   │   └── jobs/                   # (Phase 2) Antrian job Postgres SKIP LOCKED + reaper
-│   ├── migrations/                 # (Phase 2) File migrasi SQL versioned
+│   │   ├── auth/                   # Autentikasi, session, RBAC
+│   │   ├── report/                 # Domain laporan & state machine
+│   │   ├── attachment/             # Validasi file & metadata foto Before/After
+│   │   ├── analysis/               # Interface Analyzer, Runner, MockAnalyzer & subpaket gemini/
+│   │   ├── technician/             # Teknisi, spesialisasi, grup Telegram
+│   │   ├── dispatch/               # Routing laporan ke grup teknisi
+│   │   ├── telegram/               # Long polling bot (advisory lock)
+│   │   ├── notification/           # Outbox notifikasi
+│   │   ├── sla/                    # Kalkulasi & scanner SLA kalender 24/7
+│   │   └── jobs/                   # Antrian job Postgres SKIP LOCKED + reaper
+│   ├── migrations/                 # File migrasi SQL versioned
 │   ├── Dockerfile                  # Multi-stage build (non-root appuser 10001:10001)
 │   └── go.mod
 ├── frontend/                       # Aplikasi Web Next.js (App Router + TypeScript + Tailwind CSS)
@@ -52,9 +50,9 @@ Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.
 │   ├── api/
 │   ├── workflows/
 │   └── development-roadmap.md
-├── .env.example                    # Template variabel lingkungan (tanpa nilai rahasia)
-├── .gitignore                      # Mengabaikan .env, uploads, node_modules, build artifacts
-└── docker-compose.yml              # Orkestrasi frontend, api, worker, postgres, dan volumes
+├── .env.example                   
+├── .gitignore                      
+└── docker-compose.yml              
 ```
 
 ---
@@ -72,26 +70,7 @@ Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.
    - Logger backend (`internal/platform/logging`) dan `jobs.SanitizeErrorMessage` secara otomatis menyensor atribut sensitif (`password`, `secret`, `token`, `api_key`, `x-goog-api-key`, `AIza...`, `database_url`, `cookie`) agar rahasia tidak pernah bocor ke log maupun kolom error database.
 
 ---
-
-## 4. Arsitektur Jaringan, Proxy Next.js, & Shared Volume
-
-- **Satu Origin (`[D-04]`, `[D-23]`):** Hanya container `frontend` yang mempublikasikan port ke host (`${FRONTEND_PORT:-3000}:3000`). Browser hanya mengakses `/api/*` pada origin frontend.
-- **Next.js Proxy (`rewrites()`) & Trusted Proxy Client IP:**
-  - `frontend/next.config.ts` meneruskan `/api/:path*` ke `${INTERNAL_API_URL}/api/:path*` (`http://api:8080/api/:path*`) di jaringan Docker `app_network`, dengan `experimental.proxyTimeout` **60 detik** (`API_PROXY_TIMEOUT_MS=60000`, margin 15 detik di atas timeout baca/tulis backend Go **45 detik**).
-  - Karena `rewrites()` bawaan Next.js 15.1.6 (`proxy-request.js`) membuat instance `http-proxy` tanpa `xfwd: true`, container `frontend` memuat preload hook `frontend/trusted-proxy-preload.cjs` pada boundary `http.Server` Node.js yang menulis ulang `X-Forwarded-For` dan `X-Real-IP` dengan alamat TCP socket peer asli (`req.socket.remoteAddress`) serta menghapus header `X-Forwarded-For`/`Forwarded` palsu dari klien.
-  - Di sisi Go API, `TrustedProxyChecker` (`TRUSTED_PROXY_CIDRS`, default `127.0.0.1/32,::1/128,172.16.0.0/12`) hanya mempercayai `X-Forwarded-For` apabila `r.RemoteAddr` berasal dari reverse proxy aplikasi yang tepercaya dan mengambil entri **paling kanan** (*rightmost hop*), sehingga manipulasi header oleh klien tidak dapat melewati `LoginRateLimiter`.
-  - *Catatan Skalabilitas Rate Limiter:* `LoginRateLimiter` saat ini menyimpan bucket percobaan login di memori proses Go (sesuai untuk MVP Modular Monolith dengan 1 instance `api`). Apabila `api` dijalankan dalam beberapa replica di masa depan, penyimpanan rate limiter perlu dipindahkan ke shared/distributed storage (misalnya PostgreSQL atau Redis).
-- **Keamanan Cookie (`COOKIE_SECURE`):**
-  - Pada mode `APP_ENV=development` (HTTP lokal), `COOKIE_SECURE=false` diizinkan agar browser dapat mengirim cookie sesi melalui `http://localhost:3000`.
-  - Pada mode `APP_ENV=production` (HTTPS), `config.Load()` **mewajibkan** `COOKIE_SECURE=true` dan akan gagal start (*fail-fast*) dengan pesan error eksplisit bila `COOKIE_SECURE=false`. Cookie selalu menggunakan `HttpOnly`, `SameSite=Lax`, dan `Path=/`.
-- **Segmentasi Dua Jaringan Docker (`db_internal` & `app_network`):**
-  - `db_internal` (`driver: bridge`, `internal: true`): hanya menghubungkan `postgres`, `api`, dan `worker`. Karena `internal: true` menonaktifkan default gateway/NAT keluar, `postgres` terisolasi penuh dari internet maupun dari container `frontend`.
-  - `app_network` (`driver: bridge`, `internal: false`): menghubungkan `frontend`, `api`, dan `worker`. Mengizinkan `frontend` meneruskan request `/api/*` ke `api:8080`, serta mengizinkan `api` dan `worker` melakukan koneksi **outbound** ke layanan eksternal (Gemini API & Telegram Bot API pada Phase 4–5), sementara `api` dan `worker` tetap tidak mempublikasikan `ports:` ke host.
-- **Shared Volume Penyimpanan Foto (`[D-07]`):** Service `api` dan `worker` me-mount named volume yang sama (`uploads_data:/data/uploads`) dan berjalan dengan user non-root yang identik (`10001:10001`), sehingga file foto yang disimpan oleh `api` dapat langsung dibaca oleh `worker` dan sebaliknya.
-
----
-
-## 5. Cara Menjalankan & Menghentikan Aplikasi
+## 3. Cara Menjalankan & Menghentikan Aplikasi
 
 ### Menjalankan seluruh service dengan Docker Compose
 ```bash
@@ -116,7 +95,7 @@ docker compose down -v
 
 ---
 
-## 6. Cara Memeriksa Health Check
+## 4. Cara Memeriksa Health Check
 
 1. **Melalui halaman web Frontend:**
    Buka `http://localhost:3000` di browser. Halaman awal akan otomatis memanggil `/api/v1/healthz` dan `/api/v1/readyz` melalui proxy Next.js.
@@ -144,7 +123,7 @@ docker compose down -v
 
 ---
 
-## 7. Cara Menjalankan Database Migration & Seeder (Phase 2)
+## 5. Cara Menjalankan Database Migration & Seeder
 
 File migrasi versioned terletak di `backend/migrations/` (`000001_init`, `000002_technician_is_active`, dan `000003_attachment_video_mime`) dan dieksekusi secara transaksional dengan **PostgreSQL advisory lock** melalui binary `/app/migrate` (tidak pernah menjalankan `down` secara otomatis saat startup):
 
@@ -164,7 +143,7 @@ docker compose exec api /app/seed
 
 ---
 
-## 8. Attachment Module (`internal/attachment` & `internal/storage`)
+## 6. Attachment Module (`internal/attachment` & `internal/storage`)
 
 - **Batas Konfigurasi & Penyimpanan:**
   - `UPLOAD_DIR` (default `/data/uploads`): shared Docker volume (`uploads_data`) yang di-mount ke container `api` dan `worker` dengan UID/GID non-root identik (`10001:10001`).
@@ -191,7 +170,7 @@ docker compose exec api /app/seed
 
 ---
 
-## 9. Technician Module (`internal/technician`)
+## 7. Technician Module (`internal/technician`)
 
 - **Spesialisasi Teknisi:**
   - `CLASSROOM` — Fasilitas ruang kelas & akademik.
@@ -214,7 +193,7 @@ docker compose exec api /app/seed
 
 ---
 
-## 10. Report Module (`internal/report`)
+## 8. Report Module (`internal/report`)
 
 - **Kategori & Skala Prioritas:**
   - Kategori Lokasi (`location_category`): `CLASSROOM` dan `PUBLIC_INFRASTRUCTURE`.
@@ -245,7 +224,7 @@ docker compose exec api /app/seed
 
 ---
 
-## 11. Job Queue, Gemini Vision AI Analyzer, & Worker AI Runner (`internal/jobs` & `internal/analysis`)
+## 9. Job Queue, Gemini Vision AI Analyzer, & Worker AI Runner (`internal/jobs` & `internal/analysis`)
 
 - **Antrian Job PostgreSQL (`internal/jobs` — `[D-06]`):**
   - **Atomic Claim (`ClaimNext`):** Menggunakan `FOR UPDATE SKIP LOCKED` untuk mengklaim 1 job `QUEUED` yang `run_at <= now()`, memperbarui `status = 'PROCESSING'`, `locked_by = <worker_id>`, `locked_at = now()`, `lease_expires_at = now() + AI_JOB_LEASE`, dan `attempts = attempts + 1` secara atomik. Mencegah dua instance worker memproses job yang sama.
@@ -290,7 +269,7 @@ docker compose exec api /app/seed
 
 ---
 
-## 12. Telegram Bot Integration (`internal/telegram`, `internal/dispatch`, `internal/notification`)
+## 10. Telegram Bot Integration (`internal/telegram`, `internal/dispatch`, `internal/notification`)
 
 - **Arsitektur Singleton Long Polling (`[D-07]`):**
   - Bot Telegram berjalan pada container `worker` menggunakan **Long Polling (`getUpdates`)**, tanpa Webhook dan tanpa dashboard/akun web teknisi.
@@ -323,7 +302,7 @@ docker compose exec api /app/seed
 
 ---
 
-## 13. SLA 24/7 Scanner, Escalation Monitoring, & Notifikasi In-App (Phase 6)
+## 11. SLA 24/7 Scanner, Escalation Monitoring, & Notifikasi In-App
 
 - **Aturan SLA Kalender 24/7 (Default Resmi):**
   - Target waktu dihitung sejak `reports.created_at` (untuk respons dan penyelesaian) serta `reports.needs_review_at` (untuk tinjauan manual):
