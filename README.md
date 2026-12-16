@@ -56,8 +56,6 @@ Sistem pelaporan kerusakan fasilitas kampus berbasis **Modular Monolith** (Next.
 ```
 
 ---
-
----
 ## 3. Cara Menjalankan & Menghentikan Aplikasi
 
 ### Menjalankan seluruh service dengan Docker Compose
