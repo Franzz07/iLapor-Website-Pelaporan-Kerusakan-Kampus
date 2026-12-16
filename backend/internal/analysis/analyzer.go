@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -22,7 +23,7 @@ const (
 	DefaultPromptVersion = "v1.0-phase2-mock"
 
 	// DefaultGeminiPromptVersion is recorded in ai_analyses.prompt_version for GeminiAnalyzer.
-	DefaultGeminiPromptVersion = "v1.0-phase4-gemini"
+	DefaultGeminiPromptVersion = "v1.1-phase4-gemini"
 
 	// DefaultGeminiModel is the default multimodal Gemini model when GEMINI_MODEL is unset.
 	DefaultGeminiModel = "gemini-3.8-flash"
@@ -104,6 +105,8 @@ type Result struct {
 	LocationCategory string          `json:"location_category"`
 	PriorityScore    int             `json:"priority_score"`
 	PriorityReason   string          `json:"priority_reason"`
+	ConfidenceScore  *float64        `json:"confidence_score,omitempty"`
+	NeedsReview      bool            `json:"needs_review,omitempty"`
 	RawResponse      json.RawMessage `json:"raw_response,omitempty"`
 }
 
@@ -130,6 +133,12 @@ func ValidateResult(res Result) (Result, error) {
 	reason := strings.TrimSpace(res.PriorityReason)
 	if len(reason) < 5 || len(reason) > 1000 {
 		return Result{}, fmt.Errorf("%w: priority_reason must be 5..1000 characters", ErrInvalidAIOutput)
+	}
+	if res.ConfidenceScore != nil {
+		cs := *res.ConfidenceScore
+		if math.IsNaN(cs) || math.IsInf(cs, 0) || cs < 0.0 || cs > 1.0 {
+			return Result{}, fmt.Errorf("%w: confidence_score %v must be between 0.0 and 1.0", ErrInvalidAIOutput, cs)
+		}
 	}
 
 	res.LocationCategory = cat

@@ -888,6 +888,89 @@ func TestGeminiRunnerPermanentAndRetryPoliciesEndToEnd(t *testing.T) {
 			t.Fatalf("expected NEEDS_REVIEW after photo read retries exhausted, got %s", st.reports[repID].Status)
 		}
 	})
+
+	t.Run("needs_review_true_routes_to_manual_admin_review_without_retry", func(t *testing.T) {
+		clk := &testClock{now: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}
+		q := &testQueue{clk: clk}
+		st := newTestStore()
+		repID := "30000000-0000-4000-8000-000000000099"
+		st.reports[repID] = report.Report{
+			ID:          repID,
+			Description: "Perangkat mati tapi foto gelap dan lokasi tidak disebut",
+			Status:      report.StatusSubmitted,
+			AIStatus:    report.AIStatusPending,
+		}
+		_, _, _ = q.Enqueue(ctx, jobs.EnqueueInput{
+			Type:        jobs.TypeAIAnalysis,
+			Payload:     map[string]string{"report_id": repID},
+			DedupeKey:   "ai:" + repID,
+			MaxAttempts: 3,
+		})
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			outJSON := `{"damage_summary":"Pelapor melaporkan perangkat mati, namun foto terlalu gelap dan lokasi ruang tidak disebutkan.","location_category":"CLASSROOM","priority_score":3,"priority_reason":"Foto gelap dan informasi lokasi tidak cukup untuk memastikan kategori ruangan secara bertanggung jawab.","confidence_score":0.35,"needs_review":true}`
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(buildGeminiHTTPResponse(outJSON, "gemini-3.8-flash"))
+		}))
+		defer srv.Close()
+
+		az := NewAnalyzer(Config{APIKey: "valid-key", BaseURL: srv.URL, HTTPClient: srv.Client()})
+		runner := analysis.NewRunner(q, st, st, az, nil, clk, logger, analysis.RunnerConfig{
+			WorkerID: "worker-needs-review",
+			Provider: analysis.ProviderGemini,
+		})
+
+		processed, err := runner.ProcessNext(ctx)
+		if err != nil || !processed {
+			t.Fatalf("ProcessNext: processed=%v err=%v", processed, err)
+		}
+		rep := st.reports[repID]
+		if rep.Status != report.StatusNeedsReview {
+			t.Fatalf("expected report status NEEDS_REVIEW when AI sets needs_review=true, got %s", rep.Status)
+		}
+		if rep.PriorityScore != nil || rep.LocationCategory != nil {
+			t.Fatalf("NEEDS_REVIEW report must keep category and priority NULL, got cat=%v prio=%v", rep.LocationCategory, rep.PriorityScore)
+		}
+	})
+}
+
+func TestGeminiPromptRulesAndConfidenceValidation(t *testing.T) {
+	// Verify existing rules AND new visual/consistency/JSON rules are all present in SystemInstruction.
+	requiredSnippets := []string{
+		"ATURAN KEAMANAN & OBJEKTIVITAS",
+		"ATURAN KATEGORI LOKASI",
+		"ATURAN SKOR PRIORITAS",
+		"Prioritas 5",
+		"Prioritas 1",
+		"### ATURAN ANALISIS VISUAL DAN KETIDAKPASTIAN",
+		"### ATURAN KONSISTENSI KLASIFIKASI",
+		"### ATURAN OUTPUT JSON",
+		"confidence_score",
+		"needs_review",
+	}
+	for _, snippet := range requiredSnippets {
+		if !strings.Contains(SystemInstruction, snippet) {
+			t.Errorf("SystemInstruction missing required section/snippet %q", snippet)
+		}
+	}
+
+	// Verify out-of-range confidence_score is rejected as ErrInvalidAIOutput.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		outJSON := `{"damage_summary":"Lampu koridor padam satu titik.","location_category":"PUBLIC_INFRASTRUCTURE","priority_score":3,"priority_reason":"Masih ada pencahayaan alternatif di koridor.","confidence_score":1.5,"needs_review":false}`
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(buildGeminiHTTPResponse(outJSON, "gemini-3.8-flash"))
+	}))
+	defer srv.Close()
+
+	az := NewAnalyzer(Config{APIKey: "valid-key", BaseURL: srv.URL, HTTPClient: srv.Client()})
+	_, err := az.Analyze(context.Background(), analysis.Input{
+		ReportID:     "30000000-0000-4000-8000-000000000098",
+		Description:  "Satu lampu koridor gedung A lantai 2 padam.",
+		LocationNote: "Koridor Gedung A Lt 2",
+	})
+	if !errors.Is(err, analysis.ErrInvalidAIOutput) {
+		t.Fatalf("expected ErrInvalidAIOutput for confidence_score=1.5, got %v", err)
+	}
 }
 
 // TestGeminiAnalyzerLiveIntegration runs ONLY when RUN_GEMINI_LIVE_TEST=1 and GEMINI_API_KEY is set.

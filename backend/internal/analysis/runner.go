@@ -482,26 +482,46 @@ func (r *Runner) executeClaimedJob(ctx context.Context, job jobs.Job, reportID s
 	})
 
 	// 6. For NEEDS_REVIEW retry ([D-24]), keep report in NEEDS_REVIEW (result stored in ai_analyses as suggestion only).
-	// For SUBMITTED reports, delegate to report.Service.ApplyAIClassification which enforces the anti-overwrite guard.
+	// For SUBMITTED reports:
+	// - When the AI explicitly flags needs_review=true (insufficient/ambiguous evidence), route directly to NEEDS_REVIEW
+	//   without auto-dispatching so Admin reviews the report.
+	// - Otherwise delegate to report.Service.ApplyAIClassification which enforces the anti-overwrite guard.
 	if snap.Status == report.StatusSubmitted {
-		applied, _, applyErr := r.workflow.ApplyAIClassification(ctx, report.AIClassificationInput{
-			ReportID:         reportID,
-			LocationCategory: validRes.LocationCategory,
-			PriorityScore:    validRes.PriorityScore,
-			DamageSummary:    validRes.DamageSummary,
-			PriorityReason:   validRes.PriorityReason,
-		})
-		if applyErr != nil {
-			r.handleFailure(ctx, job, reportID, startedAt, ErrCodeNetwork, applyErr.Error(), false, 0)
-			return
+		if validRes.NeedsReview {
+			reviewNote := "AI menandai laporan memerlukan peninjauan manual Admin: " + validRes.PriorityReason
+			if len(reviewNote) > 480 {
+				reviewNote = reviewNote[:477] + "..."
+			}
+			marked, _, markErr := r.workflow.MarkNeedsReview(ctx, reportID, reviewNote)
+			if markErr != nil {
+				r.handleFailure(ctx, job, reportID, startedAt, ErrCodeNetwork, markErr.Error(), false, 0)
+				return
+			}
+			r.logger.InfoContext(ctx, "AI flagged report for manual admin review",
+				slog.String("job_id", job.ID),
+				slog.String("report_id", reportID),
+				slog.Bool("marked_needs_review", marked),
+			)
+		} else {
+			applied, _, applyErr := r.workflow.ApplyAIClassification(ctx, report.AIClassificationInput{
+				ReportID:         reportID,
+				LocationCategory: validRes.LocationCategory,
+				PriorityScore:    validRes.PriorityScore,
+				DamageSummary:    validRes.DamageSummary,
+				PriorityReason:   validRes.PriorityReason,
+			})
+			if applyErr != nil {
+				r.handleFailure(ctx, job, reportID, startedAt, ErrCodeNetwork, applyErr.Error(), false, 0)
+				return
+			}
+			r.logger.InfoContext(ctx, "AI classification processed",
+				slog.String("job_id", job.ID),
+				slog.String("report_id", reportID),
+				slog.Bool("applied_to_report", applied),
+				slog.String("category", validRes.LocationCategory),
+				slog.Int("priority_score", validRes.PriorityScore),
+			)
 		}
-		r.logger.InfoContext(ctx, "AI classification processed",
-			slog.String("job_id", job.ID),
-			slog.String("report_id", reportID),
-			slog.Bool("applied_to_report", applied),
-			slog.String("category", validRes.LocationCategory),
-			slog.Int("priority_score", validRes.PriorityScore),
-		)
 	}
 
 	// 7. Complete job with fencing check
