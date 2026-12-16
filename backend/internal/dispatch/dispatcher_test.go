@@ -15,7 +15,8 @@ import (
 )
 
 type fakeGroupLookup struct {
-	groups map[string]technician.TelegramGroup
+	groups    map[string]technician.TelegramGroup
+	byPurpose map[string]technician.TelegramGroup
 }
 
 func (f fakeGroupLookup) GetActiveTelegramGroupForSpecialization(_ context.Context, spec string) (technician.TelegramGroup, error) {
@@ -25,10 +26,18 @@ func (f fakeGroupLookup) GetActiveTelegramGroupForSpecialization(_ context.Conte
 	return technician.TelegramGroup{}, technician.ErrTelegramGroupNotFound
 }
 
+func (f fakeGroupLookup) GetActiveTelegramGroupByPurpose(_ context.Context, purpose string) (technician.TelegramGroup, error) {
+	if g, ok := f.byPurpose[purpose]; ok {
+		return g, nil
+	}
+	return technician.TelegramGroup{}, technician.ErrTelegramGroupNotFound
+}
+
 type recordingOutbox struct {
-	entries []notification.EnqueueInput
-	seen    map[string]bool
-	failErr error
+	entries      []notification.EnqueueInput
+	inAppEntries []notification.EnqueueInput
+	seen         map[string]bool
+	failErr      error
 }
 
 func (r *recordingOutbox) Enqueue(_ context.Context, in notification.EnqueueInput) (bool, notification.Notification, error) {
@@ -43,6 +52,22 @@ func (r *recordingOutbox) Enqueue(_ context.Context, in notification.EnqueueInpu
 	}
 	r.seen[in.DedupeKey] = true
 	r.entries = append(r.entries, in)
+	return true, notification.Notification{DedupeKey: in.DedupeKey}, nil
+}
+
+func (r *recordingOutbox) EnqueueInApp(_ context.Context, in notification.EnqueueInput) (bool, notification.Notification, error) {
+	if r.failErr != nil {
+		return false, notification.Notification{}, r.failErr
+	}
+	if r.seen == nil {
+		r.seen = make(map[string]bool)
+	}
+	if r.seen[in.DedupeKey] {
+		return false, notification.Notification{DedupeKey: in.DedupeKey}, nil
+	}
+	r.seen[in.DedupeKey] = true
+	in.Channel = notification.ChannelInApp
+	r.inAppEntries = append(r.inAppEntries, in)
 	return true, notification.Notification{DedupeKey: in.DedupeKey}, nil
 }
 
@@ -137,5 +162,106 @@ func TestDispatchRoutingBySpecializationAndPrivacy(t *testing.T) {
 	errSvc := NewService(groups, &recordingOutbox{failErr: errors.New("db busy")}, nil)
 	if err := errSvc.EnqueueDispatched(context.Background(), repClass); err == nil {
 		t.Fatal("expected outbox error to be returned")
+	}
+}
+
+func TestAIFailedCriticalAndInAppNotifications(t *testing.T) {
+	now := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	reviewDue := now.Add(15 * time.Minute)
+	respDue := now.Add(15 * time.Minute)
+	locNote := "Gedung TULT Lt 3"
+	cat := report.CategoryClassroom
+	p5 := 5
+	p3 := 3
+
+	// 1. AI_FAILED routes to ADMIN_ALERT with zero PII and deduplicates
+	groupsFallback := fakeGroupLookup{
+		byPurpose: map[string]technician.TelegramGroup{
+			technician.GroupPurposeAdminAlert: {ID: "g-admin", ChatID: -100501, Title: "Admin Alert", Purpose: technician.GroupPurposeAdminAlert, IsActive: true},
+		},
+	}
+	outbox := &recordingOutbox{}
+	svc := NewService(groupsFallback, outbox, nil)
+
+	needsReviewRep := report.Report{
+		ID:            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		TicketNumber:  77,
+		TicketCode:    "ILP-000077",
+		ReporterID:    "secret-reporter-1",
+		Description:   "Lampu kelas berkedip dan bau gosong",
+		LocationNote:  &locNote,
+		Status:        report.StatusNeedsReview,
+		NeedsReviewAt: &now,
+		ReviewDueAt:   &reviewDue,
+	}
+	if err := svc.EnqueueAIFailed(context.Background(), needsReviewRep); err != nil {
+		t.Fatalf("EnqueueAIFailed: %v", err)
+	}
+	if err := svc.EnqueueAIFailed(context.Background(), needsReviewRep); err != nil {
+		t.Fatalf("EnqueueAIFailed duplicate: %v", err)
+	}
+	if len(outbox.entries) != 1 || outbox.entries[0].EventType != notification.EventAIFailed || *outbox.entries[0].RecipientChatID != -100501 {
+		t.Fatalf("unexpected AI_FAILED entries: %+v", outbox.entries)
+	}
+	rawAI, _ := json.Marshal(outbox.entries[0].Payload)
+	if strings.Contains(string(rawAI), "secret-reporter-1") || strings.Contains(string(rawAI), "\u2014") {
+		t.Fatalf("AI_FAILED payload leaked PII or em dash: %s", string(rawAI))
+	}
+
+	// 2. CRITICAL_REPORT (P5) falls back to ADMIN_ALERT when ESCALATION is not configured
+	critRep := report.Report{
+		ID:               "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+		TicketNumber:     78,
+		TicketCode:       "ILP-000078",
+		ReporterID:       "secret-reporter-2",
+		Description:      "Korsleting listrik di panel kelas",
+		LocationNote:     &locNote,
+		Status:           report.StatusDispatched,
+		LocationCategory: &cat,
+		PriorityScore:    &p5,
+		ResponseDueAt:    &respDue,
+	}
+	if err := svc.EnqueueCriticalReport(context.Background(), critRep); err != nil {
+		t.Fatalf("EnqueueCriticalReport fallback: %v", err)
+	}
+	if len(outbox.entries) != 2 || outbox.entries[1].EventType != notification.EventCriticalReport || *outbox.entries[1].RecipientChatID != -100501 {
+		t.Fatalf("expected CRITICAL_REPORT fallback to -100501, got %+v", outbox.entries)
+	}
+	// Non-P5 is ignored
+	nonCrit := critRep
+	nonCrit.ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	nonCrit.PriorityScore = &p3
+	if err := svc.EnqueueCriticalReport(context.Background(), nonCrit); err != nil {
+		t.Fatalf("EnqueueCriticalReport P3: %v", err)
+	}
+	if len(outbox.entries) != 2 {
+		t.Fatalf("P3 must not trigger CRITICAL_REPORT")
+	}
+
+	// 3. CRITICAL_REPORT routes to ESCALATION when configured
+	groupsEsc := fakeGroupLookup{
+		byPurpose: map[string]technician.TelegramGroup{
+			technician.GroupPurposeAdminAlert: {ID: "g-admin", ChatID: -100501, Purpose: technician.GroupPurposeAdminAlert, IsActive: true},
+			technician.GroupPurposeEscalation: {ID: "g-esc", ChatID: -100502, Purpose: technician.GroupPurposeEscalation, IsActive: true},
+		},
+	}
+	outboxEsc := &recordingOutbox{}
+	svcEsc := NewService(groupsEsc, outboxEsc, nil)
+	if err := svcEsc.EnqueueCriticalReport(context.Background(), critRep); err != nil {
+		t.Fatalf("EnqueueCriticalReport ESCALATION: %v", err)
+	}
+	if len(outboxEsc.entries) != 1 || *outboxEsc.entries[0].RecipientChatID != -100502 {
+		t.Fatalf("expected CRITICAL_REPORT to ESCALATION (-100502), got %+v", outboxEsc.entries)
+	}
+
+	// 4. Reporter IN_APP notification is strictly scoped to ReporterID and deduplicated
+	if err := svc.EnqueueReporterInApp(context.Background(), critRep, notification.EventReportDispatched, "Laporan diteruskan", "Sedang diproses teknisi.", "disp"); err != nil {
+		t.Fatalf("EnqueueReporterInApp: %v", err)
+	}
+	if err := svc.EnqueueReporterInApp(context.Background(), critRep, notification.EventReportDispatched, "Laporan diteruskan", "Sedang diproses teknisi.", "disp"); err != nil {
+		t.Fatalf("EnqueueReporterInApp duplicate: %v", err)
+	}
+	if len(outbox.inAppEntries) != 1 || outbox.inAppEntries[0].RecipientUserID == nil || *outbox.inAppEntries[0].RecipientUserID != "secret-reporter-2" {
+		t.Fatalf("unexpected IN_APP entries: %+v", outbox.inAppEntries)
 	}
 }

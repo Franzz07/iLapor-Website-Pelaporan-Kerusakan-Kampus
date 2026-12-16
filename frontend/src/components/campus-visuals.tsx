@@ -22,10 +22,11 @@ export function BrandLogoMark({
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src="/images/logo-il.jpg"
+        src="/images/logo-il.webp"
         alt=""
-        width={872}
-        height={898}
+        width={160}
+        height={165}
+        fetchPriority="high"
         className="h-full w-full scale-105 object-cover"
       />
     </span>

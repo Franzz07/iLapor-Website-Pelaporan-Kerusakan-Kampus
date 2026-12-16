@@ -6,7 +6,7 @@ export const metadata: Metadata = {
   description:
     "Laporkan kerusakan ruang kelas dan infrastruktur kampus Telkom University dengan foto atau video.",
   icons: {
-    icon: "/images/logo-il.jpg",
+    icon: "/images/logo-il.webp",
   },
 };
 

@@ -152,10 +152,10 @@ export default function HomePage() {
                 <div className="overflow-hidden rounded-2xl border-2 border-white/30 bg-white p-4 shadow-sm sm:p-5">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
-                    src="/images/logo-ilapor.jpg"
+                    src="/images/logo-ilapor.webp"
                     alt="Logo resmi iLapor: Laporkan Kerusakan Fasilitas Kampus dengan Mudah"
-                    width={1536}
-                    height={1024}
+                    width={960}
+                    height={640}
                     fetchPriority="high"
                     className="aspect-[3/2] w-full object-contain"
                   />

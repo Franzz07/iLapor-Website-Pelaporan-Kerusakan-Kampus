@@ -37,6 +37,30 @@ func TestLoadFromLookup(t *testing.T) {
 				if cfg.GeminiModel != "gemini-3.8-flash" {
 					t.Errorf("GeminiModel = %q, want gemini-3.8-flash", cfg.GeminiModel)
 				}
+				if cfg.SLAScanInterval != 30*time.Second {
+					t.Errorf("SLAScanInterval = %s, want 30s", cfg.SLAScanInterval)
+				}
+				if cfg.SLAP5Response != 15*time.Minute || cfg.SLAP5Resolution != 24*time.Hour {
+					t.Errorf("P5 SLA defaults = %s/%s, want 15m/24h", cfg.SLAP5Response, cfg.SLAP5Resolution)
+				}
+				if cfg.SLAP4Response != 1*time.Hour || cfg.SLAP4Resolution != 48*time.Hour {
+					t.Errorf("P4 SLA defaults = %s/%s, want 1h/48h", cfg.SLAP4Response, cfg.SLAP4Resolution)
+				}
+				if cfg.SLAP3Response != 4*time.Hour || cfg.SLAP3Resolution != 72*time.Hour {
+					t.Errorf("P3 SLA defaults = %s/%s, want 4h/72h", cfg.SLAP3Response, cfg.SLAP3Resolution)
+				}
+				if cfg.SLAP2Response != 12*time.Hour || cfg.SLAP2Resolution != 120*time.Hour {
+					t.Errorf("P2 SLA defaults = %s/%s, want 12h/120h", cfg.SLAP2Response, cfg.SLAP2Resolution)
+				}
+				if cfg.SLAP1Response != 12*time.Hour || cfg.SLAP1Resolution != 120*time.Hour {
+					t.Errorf("P1 SLA defaults = %s/%s, want 12h/120h", cfg.SLAP1Response, cfg.SLAP1Resolution)
+				}
+				if cfg.SLAManualReview != 15*time.Minute {
+					t.Errorf("SLAManualReview = %s, want 15m", cfg.SLAManualReview)
+				}
+				if summary := cfg.SafeSummary(); summary["sla_scan_interval"] != "30s" {
+					t.Errorf("SafeSummary sla_scan_interval = %v, want 30s", summary["sla_scan_interval"])
+				}
 			},
 		},
 		{
@@ -143,6 +167,14 @@ func TestLoadFromLookup(t *testing.T) {
 				"AI_PROVIDER":  "openai",
 			},
 			wantErr: "unsupported AI_PROVIDER",
+		},
+		{
+			name: "non-positive SLA_SCAN_INTERVAL fails fast",
+			env: map[string]string{
+				"DATABASE_URL":      "postgres://user:pass@postgres:5432/ilapor",
+				"SLA_SCAN_INTERVAL": "0s",
+			},
+			wantErr: "SLA_SCAN_INTERVAL",
 		},
 		{
 			name: "telegram enabled without token loads safely and never leaks token in SafeSummary",

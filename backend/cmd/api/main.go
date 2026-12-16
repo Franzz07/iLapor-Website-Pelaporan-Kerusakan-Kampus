@@ -25,6 +25,7 @@ import (
 	"ilapor/backend/internal/platform/httpx"
 	"ilapor/backend/internal/platform/logging"
 	"ilapor/backend/internal/report"
+	"ilapor/backend/internal/sla"
 	"ilapor/backend/internal/storage"
 	"ilapor/backend/internal/technician"
 )
@@ -210,7 +211,15 @@ func NewHandler(logger *slog.Logger, cfg config.Config, db ReadinessPinger, stor
 		techHandler.RegisterRoutes(mux)
 
 		outboxRepo := notification.NewRepository(dbConn, clk)
+		notifHandler := notification.NewHandler(outboxRepo, authSvc, logger)
+		notifHandler.RegisterRoutes(mux)
 		dispatcher := dispatch.NewService(techSvc, outboxRepo, logger)
+
+		slaReader := sla.NewScanner(dbConn, clk, logger, sla.Config{
+			ScanInterval: cfg.SLAScanInterval,
+		})
+		slaHandler := sla.NewHandler(slaReader, authSvc, logger)
+		slaHandler.RegisterRoutes(mux)
 
 		attRepo := attachment.NewRepository(dbConn)
 		attSvc := attachment.NewService(attRepo, store, cfg.UploadMaxBytes, cfg.UploadMaxFiles).

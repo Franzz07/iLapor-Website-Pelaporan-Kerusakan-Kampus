@@ -45,21 +45,24 @@ type Config struct {
 	JobReaperInterval       time.Duration
 
 	// External integration flags & AI job runner settings
-	AIProvider          string
-	AITimeout           time.Duration
-	AIMaxAttempts       int
-	AIRetryBase         time.Duration
-	AIRetryMax          time.Duration
-	AIJobLease          time.Duration
-	AIPollInterval      time.Duration
-	GeminiAPIKey        string
-	GeminiModel         string
-	TelegramEnabled     bool
-	TelegramBotToken    string
-	TelegramPollTimeout time.Duration
-	TelegramLinkCodeTTL time.Duration
+	AIProvider                      string
+	AITimeout                       time.Duration
+	AIMaxAttempts                   int
+	AIRetryBase                     time.Duration
+	AIRetryMax                      time.Duration
+	AIJobLease                      time.Duration
+	AIPollInterval                  time.Duration
+	GeminiAPIKey                    string
+	GeminiModel                     string
+	TelegramEnabled                 bool
+	TelegramBotToken                string
+	TelegramPollTimeout             time.Duration
+	TelegramLinkCodeTTL             time.Duration
+	TelegramClassroomGroupInviteURL string
+	TelegramInfraGroupInviteURL     string
 
 	// SLA 24/7 calendar policy durations (configurable via env for demo)
+	SLAScanInterval time.Duration
 	SLAManualReview time.Duration
 	SLAP5Response   time.Duration
 	SLAP5Resolution time.Duration
@@ -135,50 +138,53 @@ func LoadFromLookup(lookup LookupFunc) (Config, error) {
 	proxyTimeoutMs := getInt64("API_PROXY_TIMEOUT_MS", 60000)
 
 	cfg := Config{
-		AppEnv:                  getStr("APP_ENV", "development"),
-		HTTPAddr:                getStr("HTTP_ADDR", ":8080"),
-		HTTPReadTimeout:         getDur("HTTP_READ_TIMEOUT", 45*time.Second),
-		HTTPWriteTimeout:        getDur("HTTP_WRITE_TIMEOUT", 45*time.Second),
-		HTTPIdleTimeout:         getDur("HTTP_IDLE_TIMEOUT", 120*time.Second),
-		ProxyTimeout:            time.Duration(proxyTimeoutMs) * time.Millisecond,
-		PublicOrigins:           splitCSV(getStr("APP_PUBLIC_ORIGINS", "http://localhost:3000")),
-		TrustedProxyCIDRs:       splitCSV(getStr("TRUSTED_PROXY_CIDRS", "127.0.0.1/32,::1/128,172.16.0.0/12")),
-		DatabaseURL:             getStr("DATABASE_URL", ""),
-		SessionTTL:              getDur("SESSION_TTL", 24*time.Hour),
-		CookieSecure:            strings.EqualFold(getStr("COOKIE_SECURE", "false"), "true"),
-		UploadDir:               getStr("UPLOAD_DIR", "/data/uploads"),
-		UploadMaxBytes:          getInt64("UPLOAD_MAX_BYTES", 5*1024*1024),
-		UploadVideoMaxBytes:     getInt64("UPLOAD_MAX_VIDEO_BYTES", 25*1024*1024),
-		UploadMaxFiles:          getInt("UPLOAD_MAX_FILES", 5),
-		WorkerHealthAddr:        getStr("WORKER_HEALTH_ADDR", "127.0.0.1:8081"),
-		WorkerRoles:             splitCSV(getStr("WORKER_ROLES", "ai,outbox,sla,reaper,telegram")),
-		WorkerAIConcurrency:     getInt("WORKER_AI_CONCURRENCY", 2),
-		WorkerHeartbeatInterval: getDur("WORKER_HEARTBEAT_INTERVAL", 10*time.Second),
-		JobReaperInterval:       getDur("JOB_REAPER_INTERVAL", 30*time.Second),
-		AIProvider:              strings.ToLower(getStr("AI_PROVIDER", "mock")),
-		AITimeout:               getDur("AI_TIMEOUT", 30*time.Second),
-		AIMaxAttempts:           getInt("AI_MAX_ATTEMPTS", 3),
-		AIRetryBase:             getDur("AI_RETRY_BASE", 10*time.Second),
-		AIRetryMax:              getDur("AI_RETRY_MAX", 120*time.Second),
-		AIJobLease:              getDur("AI_JOB_LEASE", 90*time.Second),
-		AIPollInterval:          getDur("AI_POLL_INTERVAL", 2*time.Second),
-		GeminiAPIKey:            getStr("GEMINI_API_KEY", ""),
-		GeminiModel:             getStr("GEMINI_MODEL", "gemini-3.8-flash"),
-		TelegramEnabled:         strings.EqualFold(getStr("TELEGRAM_ENABLED", "false"), "true"),
-		TelegramBotToken:        getStr("TELEGRAM_BOT_TOKEN", ""),
-		TelegramPollTimeout:     getDur("TELEGRAM_POLL_TIMEOUT", 30*time.Second),
-		TelegramLinkCodeTTL:     getDur("TELEGRAM_LINK_CODE_TTL", 24*time.Hour),
-		SLAManualReview:         getDur("SLA_MANUAL_REVIEW", 15*time.Minute),
-		SLAP5Response:           getDur("SLA_P5_RESPONSE", 15*time.Minute),
-		SLAP5Resolution:         getDur("SLA_P5_RESOLUTION", 24*time.Hour),
-		SLAP4Response:           getDur("SLA_P4_RESPONSE", 1*time.Hour),
-		SLAP4Resolution:         getDur("SLA_P4_RESOLUTION", 48*time.Hour),
-		SLAP3Response:           getDur("SLA_P3_RESPONSE", 4*time.Hour),
-		SLAP3Resolution:         getDur("SLA_P3_RESOLUTION", 72*time.Hour),
-		SLAP2Response:           getDur("SLA_P2_RESPONSE", 12*time.Hour),
-		SLAP2Resolution:         getDur("SLA_P2_RESOLUTION", 120*time.Hour),
-		SLAP1Response:           getDur("SLA_P1_RESPONSE", 12*time.Hour),
-		SLAP1Resolution:         getDur("SLA_P1_RESOLUTION", 120*time.Hour),
+		AppEnv:                          getStr("APP_ENV", "development"),
+		HTTPAddr:                        getStr("HTTP_ADDR", ":8080"),
+		HTTPReadTimeout:                 getDur("HTTP_READ_TIMEOUT", 45*time.Second),
+		HTTPWriteTimeout:                getDur("HTTP_WRITE_TIMEOUT", 45*time.Second),
+		HTTPIdleTimeout:                 getDur("HTTP_IDLE_TIMEOUT", 120*time.Second),
+		ProxyTimeout:                    time.Duration(proxyTimeoutMs) * time.Millisecond,
+		PublicOrigins:                   splitCSV(getStr("APP_PUBLIC_ORIGINS", "http://localhost:3000")),
+		TrustedProxyCIDRs:               splitCSV(getStr("TRUSTED_PROXY_CIDRS", "127.0.0.1/32,::1/128,172.16.0.0/12")),
+		DatabaseURL:                     getStr("DATABASE_URL", ""),
+		SessionTTL:                      getDur("SESSION_TTL", 24*time.Hour),
+		CookieSecure:                    strings.EqualFold(getStr("COOKIE_SECURE", "false"), "true"),
+		UploadDir:                       getStr("UPLOAD_DIR", "/data/uploads"),
+		UploadMaxBytes:                  getInt64("UPLOAD_MAX_BYTES", 5*1024*1024),
+		UploadVideoMaxBytes:             getInt64("UPLOAD_MAX_VIDEO_BYTES", 25*1024*1024),
+		UploadMaxFiles:                  getInt("UPLOAD_MAX_FILES", 5),
+		WorkerHealthAddr:                getStr("WORKER_HEALTH_ADDR", "127.0.0.1:8081"),
+		WorkerRoles:                     splitCSV(getStr("WORKER_ROLES", "ai,outbox,sla,reaper,telegram")),
+		WorkerAIConcurrency:             getInt("WORKER_AI_CONCURRENCY", 2),
+		WorkerHeartbeatInterval:         getDur("WORKER_HEARTBEAT_INTERVAL", 10*time.Second),
+		JobReaperInterval:               getDur("JOB_REAPER_INTERVAL", 30*time.Second),
+		AIProvider:                      strings.ToLower(getStr("AI_PROVIDER", "mock")),
+		AITimeout:                       getDur("AI_TIMEOUT", 30*time.Second),
+		AIMaxAttempts:                   getInt("AI_MAX_ATTEMPTS", 3),
+		AIRetryBase:                     getDur("AI_RETRY_BASE", 10*time.Second),
+		AIRetryMax:                      getDur("AI_RETRY_MAX", 120*time.Second),
+		AIJobLease:                      getDur("AI_JOB_LEASE", 90*time.Second),
+		AIPollInterval:                  getDur("AI_POLL_INTERVAL", 2*time.Second),
+		GeminiAPIKey:                    getStr("GEMINI_API_KEY", ""),
+		GeminiModel:                     getStr("GEMINI_MODEL", "gemini-3.8-flash"),
+		TelegramEnabled:                 strings.EqualFold(getStr("TELEGRAM_ENABLED", "false"), "true"),
+		TelegramBotToken:                getStr("TELEGRAM_BOT_TOKEN", ""),
+		TelegramPollTimeout:             getDur("TELEGRAM_POLL_TIMEOUT", 30*time.Second),
+		TelegramLinkCodeTTL:             getDur("TELEGRAM_LINK_CODE_TTL", 24*time.Hour),
+		TelegramClassroomGroupInviteURL: getStr("TELEGRAM_CLASSROOM_GROUP_INVITE_URL", ""),
+		TelegramInfraGroupInviteURL:     getStr("TELEGRAM_INFRA_GROUP_INVITE_URL", ""),
+		SLAScanInterval:                 getDur("SLA_SCAN_INTERVAL", 30*time.Second),
+		SLAManualReview:                 getDur("SLA_MANUAL_REVIEW", 15*time.Minute),
+		SLAP5Response:                   getDur("SLA_P5_RESPONSE", 15*time.Minute),
+		SLAP5Resolution:                 getDur("SLA_P5_RESOLUTION", 24*time.Hour),
+		SLAP4Response:                   getDur("SLA_P4_RESPONSE", 1*time.Hour),
+		SLAP4Resolution:                 getDur("SLA_P4_RESOLUTION", 48*time.Hour),
+		SLAP3Response:                   getDur("SLA_P3_RESPONSE", 4*time.Hour),
+		SLAP3Resolution:                 getDur("SLA_P3_RESOLUTION", 72*time.Hour),
+		SLAP2Response:                   getDur("SLA_P2_RESPONSE", 12*time.Hour),
+		SLAP2Resolution:                 getDur("SLA_P2_RESOLUTION", 120*time.Hour),
+		SLAP1Response:                   getDur("SLA_P1_RESPONSE", 12*time.Hour),
+		SLAP1Resolution:                 getDur("SLA_P1_RESOLUTION", 120*time.Hour),
 	}
 
 	if cfg.DatabaseURL == "" {
@@ -244,6 +250,7 @@ func (c Config) SafeSummary() map[string]any {
 		"telegram_enabled":       c.TelegramEnabled,
 		"telegram_token_set":     c.TelegramBotToken != "",
 		"telegram_poll_timeout":  c.TelegramPollTimeout.String(),
+		"sla_scan_interval":      c.SLAScanInterval.String(),
 		"database_configured":    c.DatabaseURL != "",
 	}
 }

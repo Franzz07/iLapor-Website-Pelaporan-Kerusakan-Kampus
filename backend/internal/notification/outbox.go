@@ -30,7 +30,16 @@ const (
 
 // Notification event types persisted in notifications.event_type.
 const (
-	EventReportDispatched = "REPORT_DISPATCHED"
+	EventReportCreated         = "REPORT_CREATED"
+	EventReportDispatched      = "REPORT_DISPATCHED"
+	EventReportClaimed         = "REPORT_CLAIMED"
+	EventStatusChanged         = "STATUS_CHANGED"
+	EventReportCompleted       = "REPORT_COMPLETED"
+	EventAIFailed              = "AI_FAILED"
+	EventCriticalReport        = "CRITICAL_REPORT"
+	EventManualReviewSLABreach = "MANUAL_REVIEW_SLA_BREACH"
+	EventSLAResponseBreach     = "SLA_RESPONSE_BREACH"
+	EventSLAResolutionBreach   = "SLA_RESOLUTION_BREACH"
 )
 
 var (
@@ -39,6 +48,9 @@ var (
 
 	// ErrLeaseLost indicates the worker lost its lease on a SENDING notification.
 	ErrLeaseLost = errors.New("notification lease lost")
+
+	// ErrNotificationNotFound indicates the target notification does not exist or belongs to another user.
+	ErrNotificationNotFound = errors.New("notification not found")
 )
 
 // Notification represents a row in the PostgreSQL notifications outbox table.
@@ -61,6 +73,7 @@ type Notification struct {
 	LastError         *string         `json:"last_error,omitempty"`
 	SentAt            *time.Time      `json:"sent_at,omitempty"`
 	TelegramMessageID *int64          `json:"telegram_message_id,omitempty"`
+	ReadAt            *time.Time      `json:"read_at,omitempty"`
 	CreatedAt         time.Time       `json:"created_at"`
 }
 
@@ -78,14 +91,17 @@ type EnqueueInput struct {
 	NextAttemptAt   time.Time
 }
 
-// Store defines the persistence contract for the transactional notification outbox.
+// Store defines the persistence contract for the transactional notification outbox and in-app inbox.
 type Store interface {
 	Enqueue(ctx context.Context, in EnqueueInput) (created bool, n Notification, err error)
+	EnqueueInApp(ctx context.Context, in EnqueueInput) (created bool, n Notification, err error)
 	ClaimNext(ctx context.Context, channel, workerID string, lease time.Duration) (Notification, error)
 	MarkSent(ctx context.Context, id, workerID string, telegramMessageID *int64) error
 	FailOrRetry(ctx context.Context, id, workerID string, permanent bool, errMsg string, retryAfter, retryBase, retryMax time.Duration) (exhausted bool, updated Notification, err error)
 	ReapStuck(ctx context.Context, limit int, retryBase, retryMax time.Duration) (int, error)
 	ListSentTelegramByReport(ctx context.Context, reportID string) ([]Notification, error)
+	ListInAppByUser(ctx context.Context, userID string, unreadOnly bool, page, pageSize int) (items []Notification, total int, unreadCount int, err error)
+	MarkInAppRead(ctx context.Context, id, userID string) (Notification, error)
 }
 
 // Repository implements Store against PostgreSQL using FOR UPDATE SKIP LOCKED and lease fencing.
@@ -106,7 +122,7 @@ const selectNotificationCols = `
 	id, report_id, event_type, channel, recipient_chat_id, recipient_user_id,
 	telegram_group_id, payload, dedupe_key, status, attempts, max_attempts,
 	next_attempt_at, locked_by, lease_expires_at, last_error, sent_at,
-	telegram_message_id, created_at
+	telegram_message_id, read_at, created_at
 `
 
 type rowScanner interface {
@@ -119,13 +135,14 @@ func scanNotification(row rowScanner) (Notification, error) {
 		&n.ID, &n.ReportID, &n.EventType, &n.Channel, &n.RecipientChatID, &n.RecipientUserID,
 		&n.TelegramGroupID, &n.Payload, &n.DedupeKey, &n.Status, &n.Attempts, &n.MaxAttempts,
 		&n.NextAttemptAt, &n.LockedBy, &n.LeaseExpiresAt, &n.LastError, &n.SentAt,
-		&n.TelegramMessageID, &n.CreatedAt,
+		&n.TelegramMessageID, &n.ReadAt, &n.CreatedAt,
 	)
 	return n, err
 }
 
-// Enqueue inserts a PENDING notification idempotently using ON CONFLICT (dedupe_key) DO NOTHING.
-func (r *Repository) Enqueue(ctx context.Context, in EnqueueInput) (bool, Notification, error) {
+// EnqueueWithQuerier inserts a PENDING (or SENT for IN_APP) notification idempotently using q
+// so callers such as the SLA scanner can enqueue atomically inside an existing pgx.Tx.
+func EnqueueWithQuerier(ctx context.Context, q database.Querier, now time.Time, in EnqueueInput) (bool, Notification, error) {
 	dedupeKey := strings.TrimSpace(in.DedupeKey)
 	if dedupeKey == "" {
 		return false, Notification{}, errors.New("dedupe_key is required for notification enqueue")
@@ -142,10 +159,17 @@ func (r *Repository) Enqueue(ctx context.Context, in EnqueueInput) (bool, Notifi
 	if maxAttempts <= 0 {
 		maxAttempts = 5
 	}
-	now := r.clk.Now()
 	nextAttempt := in.NextAttemptAt
 	if nextAttempt.IsZero() {
 		nextAttempt = now
+	}
+
+	initialStatus := StatusPending
+	var sentAt *time.Time
+	if channel == ChannelInApp {
+		initialStatus = StatusSent
+		t := now
+		sentAt = &t
 	}
 
 	var payloadBytes []byte
@@ -162,21 +186,21 @@ func (r *Repository) Enqueue(ctx context.Context, in EnqueueInput) (bool, Notifi
 		payloadBytes = b
 	}
 
-	n, err := scanNotification(r.db.Pool().QueryRow(ctx, `
+	n, err := scanNotification(q.QueryRow(ctx, `
 		INSERT INTO notifications (
 			report_id, event_type, channel, recipient_chat_id, recipient_user_id,
 			telegram_group_id, payload, dedupe_key, status, attempts, max_attempts,
-			next_attempt_at, created_at
+			next_attempt_at, sent_at, created_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'PENDING', 0, $9, $10, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11, $12, $13)
 		ON CONFLICT (dedupe_key) DO NOTHING
 		RETURNING `+selectNotificationCols,
 		in.ReportID, eventType, channel, in.RecipientChatID, in.RecipientUserID,
-		in.TelegramGroupID, payloadBytes, dedupeKey, maxAttempts, nextAttempt, now,
+		in.TelegramGroupID, payloadBytes, dedupeKey, initialStatus, maxAttempts, nextAttempt, sentAt, now,
 	))
 	if err != nil {
 		if database.IsNotFound(err) {
-			existing, getErr := scanNotification(r.db.Pool().QueryRow(ctx, `
+			existing, getErr := scanNotification(q.QueryRow(ctx, `
 				SELECT `+selectNotificationCols+` FROM notifications WHERE dedupe_key = $1
 			`, dedupeKey))
 			if getErr != nil {
@@ -187,6 +211,20 @@ func (r *Repository) Enqueue(ctx context.Context, in EnqueueInput) (bool, Notifi
 		return false, Notification{}, fmt.Errorf("enqueue notification: %w", err)
 	}
 	return true, n, nil
+}
+
+// Enqueue inserts a PENDING notification idempotently using ON CONFLICT (dedupe_key) DO NOTHING.
+func (r *Repository) Enqueue(ctx context.Context, in EnqueueInput) (bool, Notification, error) {
+	return EnqueueWithQuerier(ctx, r.db.Pool(), r.clk.Now(), in)
+}
+
+// EnqueueInApp inserts an immediately readable IN_APP notification scoped to in.RecipientUserID.
+func (r *Repository) EnqueueInApp(ctx context.Context, in EnqueueInput) (bool, Notification, error) {
+	if in.RecipientUserID == nil || strings.TrimSpace(*in.RecipientUserID) == "" {
+		return false, Notification{}, errors.New("recipient_user_id is required for IN_APP notification")
+	}
+	in.Channel = ChannelInApp
+	return EnqueueWithQuerier(ctx, r.db.Pool(), r.clk.Now(), in)
 }
 
 // ClaimNext atomically claims one ready PENDING notification for channel using FOR UPDATE SKIP LOCKED.
@@ -439,6 +477,85 @@ func (r *Repository) ListSentTelegramByReport(ctx context.Context, reportID stri
 		return nil, fmt.Errorf("iterate sent telegram notifications: %w", err)
 	}
 	return list, nil
+}
+
+// ListInAppByUser returns paginated IN_APP notifications strictly owned by userID plus total and unread counts.
+func (r *Repository) ListInAppByUser(ctx context.Context, userID string, unreadOnly bool, page, pageSize int) ([]Notification, int, int, error) {
+	uid := strings.TrimSpace(userID)
+	if uid == "" {
+		return []Notification{}, 0, 0, nil
+	}
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+
+	var total, unreadCount int
+	err := r.db.Pool().QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE NOT $2 OR read_at IS NULL),
+		       count(*) FILTER (WHERE read_at IS NULL)
+		  FROM notifications
+		 WHERE channel = 'IN_APP'
+		   AND recipient_user_id = $1
+	`, uid, unreadOnly).Scan(&total, &unreadCount)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("count in-app notifications: %w", err)
+	}
+
+	offset := (page - 1) * pageSize
+	rows, err := r.db.Pool().Query(ctx, `
+		SELECT `+selectNotificationCols+`
+		  FROM notifications
+		 WHERE channel = 'IN_APP'
+		   AND recipient_user_id = $1
+		   AND (NOT $2 OR read_at IS NULL)
+		 ORDER BY created_at DESC
+		 LIMIT $3 OFFSET $4
+	`, uid, unreadOnly, pageSize, offset)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("list in-app notifications: %w", err)
+	}
+	defer rows.Close()
+
+	list := make([]Notification, 0)
+	for rows.Next() {
+		n, scanErr := scanNotification(rows)
+		if scanErr != nil {
+			return nil, 0, 0, fmt.Errorf("scan in-app notification: %w", scanErr)
+		}
+		list = append(list, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, 0, fmt.Errorf("iterate in-app notifications: %w", err)
+	}
+	return list, total, unreadCount, nil
+}
+
+// MarkInAppRead marks an IN_APP notification as read ONLY if it belongs to userID.
+// Returns ErrNotificationNotFound when the row does not exist or belongs to another user.
+func (r *Repository) MarkInAppRead(ctx context.Context, id, userID string) (Notification, error) {
+	now := r.clk.Now()
+	n, err := scanNotification(r.db.Pool().QueryRow(ctx, `
+		UPDATE notifications
+		   SET read_at = COALESCE(read_at, $3)
+		 WHERE id = $1
+		   AND channel = 'IN_APP'
+		   AND recipient_user_id = $2
+		RETURNING `+selectNotificationCols,
+		strings.TrimSpace(id), strings.TrimSpace(userID), now,
+	))
+	if err != nil {
+		if database.IsNotFound(err) {
+			return Notification{}, ErrNotificationNotFound
+		}
+		return Notification{}, fmt.Errorf("mark in-app notification read: %w", err)
+	}
+	return n, nil
 }
 
 // Sender delivers a single claimed outbox notification to an external channel (Telegram).

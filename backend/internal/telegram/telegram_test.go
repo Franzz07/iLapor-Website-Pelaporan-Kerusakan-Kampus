@@ -807,3 +807,131 @@ func TestTelegramPostgresEndToEndAndAdvisoryLock(t *testing.T) {
 		}
 	})
 }
+
+type linkRedeemStubTechSvc struct {
+	stubTechSvc
+	byCode map[string]technician.Technician
+	byUser map[int64]technician.Technician
+}
+
+func (s linkRedeemStubTechSvc) RedeemLinkCode(_ context.Context, code string, _ int64, _ string, _ int64) (technician.Technician, error) {
+	if tech, ok := s.byCode[code]; ok {
+		return tech, nil
+	}
+	return technician.Technician{}, technician.ErrInvalidLinkCode
+}
+
+func (s linkRedeemStubTechSvc) GetByTelegramUserID(_ context.Context, userID int64) (technician.Technician, error) {
+	if tech, ok := s.byUser[userID]; ok {
+		return tech, nil
+	}
+	return technician.Technician{}, technician.ErrTechnicianNotFound
+}
+
+func TestStartCommandRepliesWithSpecializationGroupInviteLink(t *testing.T) {
+	const (
+		classroomInvite = "https://t.me/+DummyClassroomInviteLink"
+		infraInvite     = "https://t.me/+DummyInfraInviteLink"
+	)
+
+	techClass := technician.Technician{
+		ID:               "11111111-1111-4111-8111-111111111111",
+		FullName:         "Budi Kelas",
+		Specialization:   technician.SpecializationClassroom,
+		IsActive:         true,
+		OnboardingStatus: technician.OnboardingActive,
+	}
+	techInfra := technician.Technician{
+		ID:               "22222222-2222-4222-8222-222222222222",
+		FullName:         "Siti Infra",
+		Specialization:   technician.SpecializationPublicInfrastructure,
+		IsActive:         true,
+		OnboardingStatus: technician.OnboardingActive,
+	}
+
+	techSvc := linkRedeemStubTechSvc{
+		byCode: map[string]technician.Technician{
+			"CODE-CLASS": techClass,
+			"CODE-INFRA": techInfra,
+		},
+		byUser: map[int64]technician.Technician{
+			1001: techClass,
+		},
+	}
+
+	bot := newFakeBotAPI()
+	h := NewHandler(bot, techSvc, nil, nil, nil, nil, 0, nil).
+		WithGroupInviteURLs(classroomInvite, infraInvite)
+
+	// 1. Classroom technician redeems activation code -> gets classroom group link + button only
+	h.HandleUpdate(context.Background(), Update{
+		UpdateID: 1,
+		Message: &Message{
+			MessageID: 10,
+			Chat:      Chat{ID: 1001, Type: "private"},
+			From:      &User{ID: 1001, Username: "budi_kelas"},
+			Text:      "/start CODE-CLASS",
+		},
+	})
+	if len(bot.sentMessages) != 1 {
+		t.Fatalf("sentMessages = %d, want 1", len(bot.sentMessages))
+	}
+	msgClass := bot.sentMessages[0]
+	if !strings.Contains(msgClass.Text, classroomInvite) || strings.Contains(msgClass.Text, infraInvite) {
+		t.Fatalf("classroom activation reply mismatch: %s", msgClass.Text)
+	}
+	if msgClass.ReplyMarkup == nil || len(msgClass.ReplyMarkup.InlineKeyboard) != 1 || msgClass.ReplyMarkup.InlineKeyboard[0][0].URL != classroomInvite {
+		t.Fatalf("expected inline join button for classroom invite, got %+v", msgClass.ReplyMarkup)
+	}
+
+	// 2. Public Infrastructure technician redeems activation code -> gets infrastructure group link + button only
+	h.HandleUpdate(context.Background(), Update{
+		UpdateID: 2,
+		Message: &Message{
+			MessageID: 11,
+			Chat:      Chat{ID: 1002, Type: "private"},
+			From:      &User{ID: 1002, Username: "siti_infra"},
+			Text:      "/start CODE-INFRA",
+		},
+	})
+	if len(bot.sentMessages) != 2 {
+		t.Fatalf("sentMessages = %d, want 2", len(bot.sentMessages))
+	}
+	msgInfra := bot.sentMessages[1]
+	if !strings.Contains(msgInfra.Text, infraInvite) || strings.Contains(msgInfra.Text, classroomInvite) {
+		t.Fatalf("infra activation reply mismatch: %s", msgInfra.Text)
+	}
+	if msgInfra.ReplyMarkup == nil || len(msgInfra.ReplyMarkup.InlineKeyboard) != 1 || msgInfra.ReplyMarkup.InlineKeyboard[0][0].URL != infraInvite {
+		t.Fatalf("expected inline join button for infra invite, got %+v", msgInfra.ReplyMarkup)
+	}
+
+	// 3. Already active technician sends /start -> also receives their specialization invite link
+	h.HandleUpdate(context.Background(), Update{
+		UpdateID: 3,
+		Message: &Message{
+			MessageID: 12,
+			Chat:      Chat{ID: 1001, Type: "private"},
+			From:      &User{ID: 1001, Username: "budi_kelas"},
+			Text:      "/start",
+		},
+	})
+	if len(bot.sentMessages) != 3 || !strings.Contains(bot.sentMessages[2].Text, classroomInvite) {
+		t.Fatalf("already-active /start reply should include classroom invite link, got %+v", bot.sentMessages)
+	}
+
+	// 4. Without configured invite URLs, activation succeeds cleanly with nil ReplyMarkup
+	botNoLink := newFakeBotAPI()
+	hNoLink := NewHandler(botNoLink, techSvc, nil, nil, nil, nil, 0, nil)
+	hNoLink.HandleUpdate(context.Background(), Update{
+		UpdateID: 4,
+		Message: &Message{
+			MessageID: 13,
+			Chat:      Chat{ID: 1001, Type: "private"},
+			From:      &User{ID: 1001},
+			Text:      "/start CODE-CLASS",
+		},
+	})
+	if len(botNoLink.sentMessages) != 1 || botNoLink.sentMessages[0].ReplyMarkup != nil {
+		t.Fatalf("expected clean reply without inline markup when invite links unset, got %+v", botNoLink.sentMessages)
+	}
+}

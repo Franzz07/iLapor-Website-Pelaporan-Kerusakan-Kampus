@@ -2,6 +2,7 @@ package report
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -17,6 +18,14 @@ import (
 // Errors are handled best-effort so notification failures never revert or corrupt report status.
 type Dispatcher interface {
 	EnqueueDispatched(ctx context.Context, rep Report) error
+}
+
+// EventNotifier is an optional extension implemented by dispatch.Service to enqueue
+// AI_FAILED alerts, CRITICAL_REPORT (P5) alerts, and reporter IN_APP notifications.
+type EventNotifier interface {
+	EnqueueAIFailed(ctx context.Context, rep Report) error
+	EnqueueCriticalReport(ctx context.Context, rep Report) error
+	EnqueueReporterInApp(ctx context.Context, rep Report, eventType, title, message, dedupeSuffix string) error
 }
 
 // IncomingAttachment describes a BEFORE photo or video file stream submitted during report creation.
@@ -135,6 +144,58 @@ func (s *Service) notifyDispatchedBestEffort(ctx context.Context, rep Report) {
 			slog.String("error", err.Error()),
 		)
 	}
+}
+
+func (s *Service) eventNotifier() EventNotifier {
+	if s.dispatcher == nil {
+		return nil
+	}
+	n, _ := s.dispatcher.(EventNotifier)
+	return n
+}
+
+func (s *Service) notifyAIFailedBestEffort(ctx context.Context, rep Report) {
+	n := s.eventNotifier()
+	if n == nil || rep.Status != StatusNeedsReview {
+		return
+	}
+	if err := n.EnqueueAIFailed(ctx, rep); err != nil && s.logger != nil {
+		s.logger.WarnContext(ctx, "AI_FAILED alert enqueue failed; report remains NEEDS_REVIEW",
+			slog.String("report_id", rep.ID),
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
+func (s *Service) notifyCriticalReportBestEffort(ctx context.Context, rep Report) {
+	n := s.eventNotifier()
+	if n == nil || rep.PriorityScore == nil || *rep.PriorityScore != 5 {
+		return
+	}
+	if err := n.EnqueueCriticalReport(ctx, rep); err != nil && s.logger != nil {
+		s.logger.WarnContext(ctx, "CRITICAL_REPORT alert enqueue failed; report status preserved",
+			slog.String("report_id", rep.ID),
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
+func (s *Service) notifyReporterInAppBestEffort(ctx context.Context, rep Report, eventType, title, message, dedupeSuffix string) {
+	n := s.eventNotifier()
+	if n == nil || strings.TrimSpace(rep.ReporterID) == "" {
+		return
+	}
+	if err := n.EnqueueReporterInApp(ctx, rep, eventType, title, message, dedupeSuffix); err != nil && s.logger != nil {
+		s.logger.WarnContext(ctx, "reporter IN_APP notification enqueue failed; report status preserved",
+			slog.String("report_id", rep.ID),
+			slog.String("event_type", eventType),
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
+func eventStamp(rep Report) string {
+	return fmt.Sprintf("%d", rep.UpdatedAt.UTC().UnixMicro())
 }
 
 // UploadVideoMaxBytes returns the configured per-video upload size limit in bytes.
@@ -296,6 +357,14 @@ func (s *Service) Create(ctx context.Context, caller auth.User, in CreateReportI
 		cleanupFiles()
 		return Report{}, err
 	}
+	s.notifyReporterInAppBestEffort(
+		ctx,
+		created,
+		"REPORT_CREATED",
+		"Laporan diterima",
+		fmt.Sprintf("Laporan %s telah diterima dan sedang dianalisis oleh sistem AI.", created.TicketCode),
+		"created",
+	)
 	return created, nil
 }
 
@@ -511,7 +580,22 @@ func (s *Service) UpdateLocation(ctx context.Context, caller auth.User, in Locat
 // MarkNeedsReview transitions a SUBMITTED report to NEEDS_REVIEW when AI analysis fails,
 // leaving location_category and priority_score NULL (no default priority 3) and setting review_due_at ([D-22]).
 func (s *Service) MarkNeedsReview(ctx context.Context, reportID string, note string) (bool, Report, error) {
-	return s.store.MarkNeedsReviewTx(ctx, strings.TrimSpace(reportID), s.slaPolicy, note, s.clk.Now())
+	applied, rep, err := s.store.MarkNeedsReviewTx(ctx, strings.TrimSpace(reportID), s.slaPolicy, note, s.clk.Now())
+	if err != nil {
+		return false, Report{}, err
+	}
+	if applied {
+		s.notifyAIFailedBestEffort(ctx, rep)
+		s.notifyReporterInAppBestEffort(
+			ctx,
+			rep,
+			"STATUS_CHANGED",
+			"Menunggu tinjauan admin",
+			fmt.Sprintf("Laporan %s sedang menunggu peninjauan prioritas manual oleh Admin.", rep.TicketCode),
+			"needs_review_"+eventStamp(rep),
+		)
+	}
+	return applied, rep, nil
 }
 
 // ApplyAIClassification applies an AI classification result and transitions SUBMITTED -> DISPATCHED
@@ -557,6 +641,15 @@ func (s *Service) ApplyAIClassification(ctx context.Context, in AIClassification
 	}
 	if applied {
 		s.notifyDispatchedBestEffort(ctx, rep)
+		s.notifyCriticalReportBestEffort(ctx, rep)
+		s.notifyReporterInAppBestEffort(
+			ctx,
+			rep,
+			"REPORT_DISPATCHED",
+			"Laporan diteruskan ke teknisi",
+			fmt.Sprintf("Laporan %s telah diklasifikasikan dan diteruskan ke tim teknisi.", rep.TicketCode),
+			"ai_dispatched_"+eventStamp(rep),
+		)
 	}
 	return applied, rep, nil
 }
@@ -608,6 +701,15 @@ func (s *Service) AdminSetClassification(ctx context.Context, caller auth.User, 
 		return Report{}, err
 	}
 	s.notifyDispatchedBestEffort(ctx, rep)
+	s.notifyCriticalReportBestEffort(ctx, rep)
+	s.notifyReporterInAppBestEffort(
+		ctx,
+		rep,
+		"STATUS_CHANGED",
+		"Klasifikasi ditetapkan admin",
+		fmt.Sprintf("Admin telah menetapkan klasifikasi untuk laporan %s.", rep.TicketCode),
+		"admin_classified_"+eventStamp(rep),
+	)
 	return rep, nil
 }
 
@@ -622,7 +724,16 @@ func (s *Service) Claim(ctx context.Context, reportID string, technicianID strin
 	if via != ViaTelegram && via != ViaWeb && via != ViaAdmin {
 		via = ViaWeb
 	}
-	return s.store.ClaimTx(ctx, strings.TrimSpace(reportID), strings.TrimSpace(technicianID), via, s.clk.Now())
+	rep, err := s.store.ClaimTx(ctx, strings.TrimSpace(reportID), strings.TrimSpace(technicianID), via, s.clk.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	claimMsg := fmt.Sprintf("Laporan %s telah diambil oleh teknisi dan menunggu pengerjaan.", rep.TicketCode)
+	if strings.TrimSpace(rep.AssignedTechnicianName) != "" {
+		claimMsg = fmt.Sprintf("Laporan %s telah diambil oleh teknisi %s.", rep.TicketCode, strings.TrimSpace(rep.AssignedTechnicianName))
+	}
+	s.notifyReporterInAppBestEffort(ctx, rep, "REPORT_CLAIMED", "Laporan diambil teknisi", claimMsg, "claimed_"+eventStamp(rep))
+	return rep, nil
 }
 
 // ClaimByUser looks up the authenticated technician's profile and atomically claims reportID via WEB.
@@ -659,7 +770,19 @@ func (s *Service) StartWorkByUser(ctx context.Context, caller auth.User, reportI
 		return Report{}, ErrTechnicianNotActive
 	}
 	uid := caller.ID
-	return s.store.StartWorkTx(ctx, strings.TrimSpace(reportID), techID, &uid, s.clk.Now())
+	rep, err := s.store.StartWorkTx(ctx, strings.TrimSpace(reportID), techID, &uid, s.clk.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	s.notifyReporterInAppBestEffort(
+		ctx,
+		rep,
+		"STATUS_CHANGED",
+		"Perbaikan sedang dikerjakan",
+		fmt.Sprintf("Teknisi mulai mengerjakan perbaikan untuk laporan %s.", rep.TicketCode),
+		"in_progress_"+eventStamp(rep),
+	)
+	return rep, nil
 }
 
 // CompleteByUser transitions an IN_PROGRESS report to COMPLETED for the authenticated assigned technician,
@@ -679,7 +802,19 @@ func (s *Service) CompleteByUser(ctx context.Context, caller auth.User, reportID
 		return Report{}, ErrTechnicianNotActive
 	}
 	uid := caller.ID
-	return s.store.CompleteTx(ctx, strings.TrimSpace(reportID), techID, &uid, note, s.clk.Now())
+	rep, err := s.store.CompleteTx(ctx, strings.TrimSpace(reportID), techID, &uid, note, s.clk.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	s.notifyReporterInAppBestEffort(
+		ctx,
+		rep,
+		"REPORT_COMPLETED",
+		"Perbaikan selesai",
+		fmt.Sprintf("Perbaikan untuk laporan %s telah selesai beserta bukti foto After.", rep.TicketCode),
+		"completed_"+eventStamp(rep),
+	)
+	return rep, nil
 }
 
 // StartWorkByTechnician transitions ASSIGNED -> IN_PROGRESS for a Telegram-only technician (no web account).
@@ -691,7 +826,19 @@ func (s *Service) StartWorkByTechnician(ctx context.Context, technicianID string
 	if !IsValidUUID(technicianID) {
 		return Report{}, ErrTechnicianNotActive
 	}
-	return s.store.StartWorkTx(ctx, strings.TrimSpace(reportID), strings.TrimSpace(technicianID), nil, s.clk.Now())
+	rep, err := s.store.StartWorkTx(ctx, strings.TrimSpace(reportID), strings.TrimSpace(technicianID), nil, s.clk.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	s.notifyReporterInAppBestEffort(
+		ctx,
+		rep,
+		"STATUS_CHANGED",
+		"Perbaikan sedang dikerjakan",
+		fmt.Sprintf("Teknisi mulai mengerjakan perbaikan untuk laporan %s.", rep.TicketCode),
+		"in_progress_"+eventStamp(rep),
+	)
+	return rep, nil
 }
 
 // CompleteByTechnician transitions IN_PROGRESS -> COMPLETED for a Telegram-only technician,
@@ -703,7 +850,19 @@ func (s *Service) CompleteByTechnician(ctx context.Context, technicianID string,
 	if !IsValidUUID(technicianID) {
 		return Report{}, ErrTechnicianNotActive
 	}
-	return s.store.CompleteTx(ctx, strings.TrimSpace(reportID), strings.TrimSpace(technicianID), nil, "Perbaikan selesai dengan bukti foto After (Telegram).", s.clk.Now())
+	rep, err := s.store.CompleteTx(ctx, strings.TrimSpace(reportID), strings.TrimSpace(technicianID), nil, "Perbaikan selesai dengan bukti foto After (Telegram).", s.clk.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	s.notifyReporterInAppBestEffort(
+		ctx,
+		rep,
+		"REPORT_COMPLETED",
+		"Perbaikan selesai",
+		fmt.Sprintf("Perbaikan untuk laporan %s telah selesai beserta bukti foto After.", rep.TicketCode),
+		"completed_"+eventStamp(rep),
+	)
+	return rep, nil
 }
 
 // GetForTechnician returns a report if the (already verified active) technician is its current assignee,
@@ -763,7 +922,19 @@ func (s *Service) RejectByAdmin(ctx context.Context, caller auth.User, reportID 
 			},
 		}
 	}
-	return s.store.RejectTx(ctx, strings.TrimSpace(reportID), caller.ID, trimmedReason, s.clk.Now())
+	rep, err := s.store.RejectTx(ctx, strings.TrimSpace(reportID), caller.ID, trimmedReason, s.clk.Now())
+	if err != nil {
+		return Report{}, err
+	}
+	s.notifyReporterInAppBestEffort(
+		ctx,
+		rep,
+		"STATUS_CHANGED",
+		"Laporan ditolak",
+		fmt.Sprintf("Laporan %s ditolak oleh Admin.", rep.TicketCode),
+		"rejected_"+eventStamp(rep),
+	)
+	return rep, nil
 }
 
 // ReassignByAdmin releases the active assignment on an ASSIGNED or IN_PROGRESS report and returns it to DISPATCHED.
@@ -779,6 +950,14 @@ func (s *Service) ReassignByAdmin(ctx context.Context, caller auth.User, reportI
 		return Report{}, err
 	}
 	s.notifyDispatchedBestEffort(ctx, rep)
+	s.notifyReporterInAppBestEffort(
+		ctx,
+		rep,
+		"STATUS_CHANGED",
+		"Laporan dijadwalkan ulang",
+		fmt.Sprintf("Admin mengalihkan ulang laporan %s agar diambil teknisi tersedia.", rep.TicketCode),
+		"reassigned_"+eventStamp(rep),
+	)
 	return rep, nil
 }
 
@@ -803,6 +982,14 @@ func (s *Service) ReopenByAdmin(ctx context.Context, caller auth.User, reportID 
 		return Report{}, err
 	}
 	s.notifyDispatchedBestEffort(ctx, rep)
+	s.notifyReporterInAppBestEffort(
+		ctx,
+		rep,
+		"STATUS_CHANGED",
+		"Laporan dibuka kembali",
+		fmt.Sprintf("Admin membuka kembali laporan %s untuk penanganan lanjutan.", rep.TicketCode),
+		"reopened_"+eventStamp(rep),
+	)
 	return rep, nil
 }
 

@@ -9,6 +9,7 @@ import {
   ClassificationChangeEntry,
   LocationCategory,
   ReportItem,
+  SLASummary,
   StatusHistoryEntry,
   TechnicianLinkCodeIssue,
   TechnicianProfile,
@@ -33,8 +34,8 @@ import {
 
 function categoryThumbnail(cat?: LocationCategory | null): string {
   return cat === "PUBLIC_INFRASTRUCTURE"
-    ? "/images/category-infrastructure.jpg"
-    : "/images/category-classroom.jpg";
+    ? "/images/category-infrastructure.webp"
+    : "/images/category-classroom.webp";
 }
 
 export default function AdminDashboardPage() {
@@ -51,6 +52,8 @@ export default function AdminDashboardPage() {
   const [categoryFilter, setCategoryFilter] = useState("");
   const [priorityFilter, setPriorityFilter] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [slaBreachedOnly, setSlaBreachedOnly] = useState(false);
+  const [slaSummary, setSlaSummary] = useState<SLASummary | null>(null);
   const [loadingReports, setLoadingReports] = useState(false);
 
   // Selected report detail, history, and classification audit
@@ -99,13 +102,23 @@ export default function AdminDashboardPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  const loadSLASummary = useCallback(async () => {
+    try {
+      const summary = await api.getAdminSLASummary();
+      setSlaSummary(summary);
+    } catch {
+      // Summary strip is non-blocking; main report list error handling covers auth expiry.
+    }
+  }, []);
+
   const loadReports = useCallback(
     async (
       pageNum: number,
       stVal: string,
       catVal: string,
       prioVal: string,
-      qVal: string
+      qVal: string,
+      slaBreachedVal: boolean
     ) => {
       setLoadingReports(true);
       try {
@@ -116,6 +129,7 @@ export default function AdminDashboardPage() {
           category: catVal || undefined,
           priority: prioVal ? Number(prioVal) : undefined,
           q: qVal.trim() || undefined,
+          sla_breached: slaBreachedVal ? true : undefined,
         });
         setReports(res.data || []);
         setTotalReports(res.meta?.total || 0);
@@ -197,7 +211,8 @@ export default function AdminDashboardPage() {
         }
         setUser(u);
         setAuthChecking(false);
-        void loadReports(1, "", "", "", "");
+        void loadReports(1, "", "", "", "", false);
+        void loadSLASummary();
         void loadTechnicians();
         void loadTelegramGroups();
       })
@@ -207,7 +222,7 @@ export default function AdminDashboardPage() {
     return () => {
       active = false;
     };
-  }, [router, loadReports, loadTechnicians, loadTelegramGroups]);
+  }, [router, loadReports, loadSLASummary, loadTechnicians, loadTelegramGroups]);
 
   useEffect(() => {
     if (!issuedLinkCode && !confirmDeleteTechId) return;
@@ -240,8 +255,18 @@ export default function AdminDashboardPage() {
   const applyQuickStatusFilter = (nextStatus: string) => {
     setActiveSection("reports");
     setStatusFilter(nextStatus);
+    setSlaBreachedOnly(false);
     setPage(1);
-    void loadReports(1, nextStatus, categoryFilter, priorityFilter, searchQuery);
+    void loadReports(1, nextStatus, categoryFilter, priorityFilter, searchQuery, false);
+  };
+
+  const applyQuickSLABreachFilter = () => {
+    const nextBreached = !slaBreachedOnly;
+    setActiveSection("reports");
+    setStatusFilter("");
+    setSlaBreachedOnly(nextBreached);
+    setPage(1);
+    void loadReports(1, "", categoryFilter, priorityFilter, searchQuery, nextBreached);
   };
 
   const handleSaveClassification = async (e: React.FormEvent) => {
@@ -266,7 +291,8 @@ export default function AdminDashboardPage() {
         `Klasifikasi ${updated.ticket_code} disimpan (${formatCategoryLabel(updated.location_category)}, prioritas ${updated.priority_score}).`
       );
       await loadReportDetail(updated.id);
-      await loadReports(page, statusFilter, categoryFilter, priorityFilter, searchQuery);
+      await loadReports(page, statusFilter, categoryFilter, priorityFilter, searchQuery, slaBreachedOnly);
+      void loadSLASummary();
     } catch (err) {
       if (err instanceof ApiError) {
         setErrorMsg(err.message);
@@ -306,7 +332,8 @@ export default function AdminDashboardPage() {
         `Status ${updated.ticket_code} diperbarui menjadi ${formatStatusLabel(updated.status)}.`
       );
       await loadReportDetail(updated.id);
-      await loadReports(page, statusFilter, categoryFilter, priorityFilter, searchQuery);
+      await loadReports(page, statusFilter, categoryFilter, priorityFilter, searchQuery, slaBreachedOnly);
+      void loadSLASummary();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal memperbarui status laporan.");
     } finally {
@@ -529,13 +556,14 @@ export default function AdminDashboardPage() {
           {/* Interactive Status Filter Row (every chip triggers a real filter) */}
           <div className="relative mt-4 flex flex-wrap gap-2">
             {[
-              { label: "Semua", status: "", count: totalReports },
-              { label: "Perlu Ditinjau", status: "NEEDS_REVIEW", count: summaryCounts.needsReview },
+              { label: "Semua", status: "", count: slaSummary?.total_reports ?? totalReports },
+              { label: "Perlu Ditinjau", status: "NEEDS_REVIEW", count: slaSummary?.needs_review_reports ?? summaryCounts.needsReview },
               { label: "Menunggu Teknisi", status: "DISPATCHED", count: summaryCounts.dispatched },
               { label: "Dikerjakan", status: "IN_PROGRESS", count: summaryCounts.inProgress },
-              { label: "Selesai", status: "COMPLETED", count: summaryCounts.completed },
+              { label: "Selesai", status: "COMPLETED", count: slaSummary?.completed_reports ?? summaryCounts.completed },
             ].map((chip) => {
-              const selected = activeSection === "reports" && statusFilter === chip.status;
+              const selected =
+                activeSection === "reports" && !slaBreachedOnly && statusFilter === chip.status;
               return (
                 <button
                   key={chip.label}
@@ -558,7 +586,54 @@ export default function AdminDashboardPage() {
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={applyQuickSLABreachFilter}
+              className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors ${
+                activeSection === "reports" && slaBreachedOnly
+                  ? "bg-ink text-white ring-2 ring-white/70"
+                  : "bg-[#FEF2F2] text-crimson-dark hover:bg-blush"
+              }`}
+            >
+              <span>SLA Terlewat</span>
+              <span
+                className={`rounded-md px-1.5 py-0.5 text-[11px] font-extrabold ${
+                  activeSection === "reports" && slaBreachedOnly
+                    ? "bg-crimson text-white"
+                    : "bg-crimson text-white"
+                }`}
+              >
+                {slaSummary?.active_breached_reports ?? 0}
+              </span>
+            </button>
           </div>
+
+          {slaSummary && (
+            <div className="relative mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-white/15 pt-3 text-xs text-canvas">
+              <span>
+                Kepatuhan SLA Respons:{" "}
+                <strong className="text-white">
+                  {slaSummary.response_compliance_pct !== null
+                    ? `${slaSummary.response_compliance_pct}%`
+                    : "-"}
+                </strong>{" "}
+                ({slaSummary.response_met} tepat / {slaSummary.response_breached} terlewat)
+              </span>
+              <span>
+                Kepatuhan SLA Selesai:{" "}
+                <strong className="text-white">
+                  {slaSummary.resolution_compliance_pct !== null
+                    ? `${slaSummary.resolution_compliance_pct}%`
+                    : "-"}
+                </strong>{" "}
+                ({slaSummary.resolution_met} tepat / {slaSummary.resolution_breached} terlewat)
+              </span>
+              <span>
+                Tinjauan Manual Terlewat:{" "}
+                <strong className="text-white">{slaSummary.review_breached}</strong>
+              </span>
+            </div>
+          )}
         </section>
 
         {errorMsg && (
@@ -676,13 +751,13 @@ export default function AdminDashboardPage() {
                           {
                             value: "CLASSROOM" as const,
                             title: "Ruang Kelas",
-                            img: "/images/category-classroom.jpg",
+                            img: "/images/category-classroom.webp",
                             alt: "Spesialisasi fasilitas ruang kelas",
                           },
                           {
                             value: "PUBLIC_INFRASTRUCTURE" as const,
                             title: "Infrastruktur",
-                            img: "/images/category-infrastructure.jpg",
+                            img: "/images/category-infrastructure.webp",
                             alt: "Spesialisasi infrastruktur umum",
                           },
                         ] as const
@@ -704,9 +779,8 @@ export default function AdminDashboardPage() {
                             <img
                               src={opt.img}
                               alt={opt.alt}
-                              width={1200}
-                              height={896}
-                              loading="lazy"
+                              width={640}
+                              height={478}
                               className="aspect-[16/9] w-full rounded-xl object-cover"
                             />
                             <div className="mt-2 flex items-center justify-between px-0.5">
@@ -1070,15 +1144,17 @@ export default function AdminDashboardPage() {
                   </h2>
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
                       void loadReports(
                         page,
                         statusFilter,
                         categoryFilter,
                         priorityFilter,
-                        searchQuery
-                      )
-                    }
+                        searchQuery,
+                        slaBreachedOnly
+                      );
+                      void loadSLASummary();
+                    }}
                     disabled={loadingReports}
                     className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3.5 py-2 text-xs font-bold text-ink hover:bg-stonewarm disabled:opacity-50"
                   >
@@ -1100,7 +1176,14 @@ export default function AdminDashboardPage() {
                         const val = e.target.value;
                         setSearchQuery(val);
                         setPage(1);
-                        void loadReports(1, statusFilter, categoryFilter, priorityFilter, val);
+                        void loadReports(
+                          1,
+                          statusFilter,
+                          categoryFilter,
+                          priorityFilter,
+                          val,
+                          slaBreachedOnly
+                        );
                       }}
                       placeholder="Cari deskripsi, gedung, atau tiket..."
                       className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-3.5 py-2 text-xs text-ink placeholder:text-muted focus:border-crimson focus:bg-white focus:outline-none"
@@ -1118,7 +1201,14 @@ export default function AdminDashboardPage() {
                         const val = e.target.value;
                         setStatusFilter(val);
                         setPage(1);
-                        void loadReports(1, val, categoryFilter, priorityFilter, searchQuery);
+                        void loadReports(
+                          1,
+                          val,
+                          categoryFilter,
+                          priorityFilter,
+                          searchQuery,
+                          slaBreachedOnly
+                        );
                       }}
                       className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-2.5 py-2 text-xs font-semibold text-ink"
                     >
@@ -1144,7 +1234,14 @@ export default function AdminDashboardPage() {
                         const val = e.target.value;
                         setCategoryFilter(val);
                         setPage(1);
-                        void loadReports(1, statusFilter, val, priorityFilter, searchQuery);
+                        void loadReports(
+                          1,
+                          statusFilter,
+                          val,
+                          priorityFilter,
+                          searchQuery,
+                          slaBreachedOnly
+                        );
                       }}
                       className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-2.5 py-2 text-xs font-semibold text-ink"
                     >
@@ -1165,7 +1262,14 @@ export default function AdminDashboardPage() {
                         const val = e.target.value;
                         setPriorityFilter(val);
                         setPage(1);
-                        void loadReports(1, statusFilter, categoryFilter, val, searchQuery);
+                        void loadReports(
+                          1,
+                          statusFilter,
+                          categoryFilter,
+                          val,
+                          searchQuery,
+                          slaBreachedOnly
+                        );
                       }}
                       className="mt-1 block min-h-[44px] w-full rounded-xl border border-fieldline bg-cream px-2.5 py-2 text-xs font-semibold text-ink"
                     >
@@ -1224,6 +1328,13 @@ export default function AdminDashboardPage() {
                               </span>
                               <StatusBadge status={rep.status} />
                               <AIStatusBadge status={rep.ai_status} />
+                              {(rep.review_breached ||
+                                rep.response_breached ||
+                                rep.resolution_breached) && (
+                                <span className="rounded-lg border border-crimson bg-blush px-2 py-0.5 text-[11px] font-extrabold text-crimson-dark">
+                                  SLA Terlewat
+                                </span>
+                              )}
                             </div>
                             <span className="text-[11px] text-muted">
                               {formatJakartaDate(rep.created_at)}
@@ -1341,13 +1452,34 @@ export default function AdminDashboardPage() {
                               Tanpa koordinat GPS (catatan lokasi manual)
                             </p>
                           )}
-                          <div className="mt-2 text-xs text-ink">
+                          {selectedReport.sla.review_due_at && (
+                            <div className="mt-2 text-xs text-ink">
+                              <span className="font-bold">Batas Tinjauan Manual:</span>{" "}
+                              {formatJakartaDate(selectedReport.sla.review_due_at)}
+                              {selectedReport.sla.review_breached && (
+                                <span className="ml-1.5 rounded bg-blush px-1.5 py-0.5 text-[10px] font-extrabold text-crimson-dark">
+                                  Terlewat
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          <div className="mt-1.5 text-xs text-ink">
                             <span className="font-bold">Batas Respons:</span>{" "}
                             {formatJakartaDate(selectedReport.sla.response_due_at)}
+                            {selectedReport.sla.response_breached && (
+                              <span className="ml-1.5 rounded bg-blush px-1.5 py-0.5 text-[10px] font-extrabold text-crimson-dark">
+                                Terlewat
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs text-ink">
                             <span className="font-bold">Batas Selesai:</span>{" "}
                             {formatJakartaDate(selectedReport.sla.resolution_due_at)}
+                            {selectedReport.sla.resolution_breached && (
+                              <span className="ml-1.5 rounded bg-blush px-1.5 py-0.5 text-[10px] font-extrabold text-crimson-dark">
+                                Terlewat
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>

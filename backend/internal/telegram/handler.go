@@ -206,14 +206,15 @@ func isPermanentAPIError(err error) bool {
 // Handler routes incoming Telegram updates (commands, inline callbacks, and AFTER photo uploads)
 // through the existing technician, report, and attachment domain services.
 type Handler struct {
-	bot           BotAPI
-	techSvc       TechnicianService
-	reportSvc     ReportService
-	attSvc        AttachmentService
-	sentLookup    SentMessageLookup
-	fileStor      storage.Storage
-	maxPhotoBytes int64
-	logger        *slog.Logger
+	bot             BotAPI
+	techSvc         TechnicianService
+	reportSvc       ReportService
+	attSvc          AttachmentService
+	sentLookup      SentMessageLookup
+	fileStor        storage.Storage
+	maxPhotoBytes   int64
+	groupInviteURLs map[string]string
+	logger          *slog.Logger
 }
 
 // NewHandler constructs a Telegram update handler.
@@ -231,15 +232,42 @@ func NewHandler(
 		maxPhotoBytes = attachment.DefaultImageMaxBytes
 	}
 	return &Handler{
-		bot:           bot,
-		techSvc:       techSvc,
-		reportSvc:     reportSvc,
-		attSvc:        attSvc,
-		sentLookup:    sentLookup,
-		fileStor:      fileStor,
-		maxPhotoBytes: maxPhotoBytes,
-		logger:        logger,
+		bot:             bot,
+		techSvc:         techSvc,
+		reportSvc:       reportSvc,
+		attSvc:          attSvc,
+		sentLookup:      sentLookup,
+		fileStor:        fileStor,
+		maxPhotoBytes:   maxPhotoBytes,
+		groupInviteURLs: make(map[string]string),
+		logger:          logger,
 	}
+}
+
+// WithGroupInviteURLs configures per-specialization Telegram group invite links sent to
+// technicians upon successful /start activation.
+func (h *Handler) WithGroupInviteURLs(classroomURL, infraURL string) *Handler {
+	if h.groupInviteURLs == nil {
+		h.groupInviteURLs = make(map[string]string)
+	}
+	if u := strings.TrimSpace(classroomURL); u != "" {
+		h.groupInviteURLs[technician.SpecializationClassroom] = u
+	} else {
+		delete(h.groupInviteURLs, technician.SpecializationClassroom)
+	}
+	if u := strings.TrimSpace(infraURL); u != "" {
+		h.groupInviteURLs[technician.SpecializationPublicInfrastructure] = u
+	} else {
+		delete(h.groupInviteURLs, technician.SpecializationPublicInfrastructure)
+	}
+	return h
+}
+
+func (h *Handler) groupInviteURL(specialization string) string {
+	if h == nil || h.groupInviteURLs == nil {
+		return ""
+	}
+	return strings.TrimSpace(h.groupInviteURLs[strings.TrimSpace(specialization)])
 }
 
 // HandleUpdate dispatches one Telegram Update safely.
@@ -308,10 +336,7 @@ func (h *Handler) handleStartCommand(ctx context.Context, msg *Message, code str
 	if code == "" {
 		existing, err := h.techSvc.GetByTelegramUserID(ctx, msg.From.ID)
 		if err == nil && existing.IsActive && existing.OnboardingStatus == technician.OnboardingActive {
-			h.replyText(ctx, msg.Chat.ID, 0, fmt.Sprintf(
-				"Halo %s.\nAkun teknisi Anda sudah aktif.\nSpesialisasi: %s\n\nKetik /tugas untuk melihat daftar tugas yang sedang Anda tangani.",
-				existing.FullName, CategoryLabel(existing.Specialization),
-			))
+			h.sendActivationReply(ctx, msg.Chat.ID, existing, false)
 			return
 		}
 		h.replyText(ctx, msg.Chat.ID, 0,
@@ -337,10 +362,63 @@ func (h *Handler) handleStartCommand(ctx context.Context, msg *Message, code str
 		return
 	}
 
-	h.replyText(ctx, msg.Chat.ID, 0, fmt.Sprintf(
-		"Aktivasi berhasil.\nNama: %s\nSpesialisasi: %s\nStatus: AKTIF\n\nAnda akan menerima notifikasi laporan baru di grup spesialisasi Anda. Gunakan /tugas untuk melihat tugas aktif Anda.",
-		linked.FullName, CategoryLabel(linked.Specialization),
-	))
+	h.sendActivationReply(ctx, msg.Chat.ID, linked, true)
+}
+
+func (h *Handler) sendActivationReply(ctx context.Context, chatID int64, tech technician.Technician, justActivated bool) {
+	specLabel := CategoryLabel(tech.Specialization)
+	inviteURL := h.groupInviteURL(tech.Specialization)
+
+	var text string
+	if justActivated {
+		if inviteURL != "" {
+			text = fmt.Sprintf(
+				"Aktivasi berhasil.\nNama: %s\nSpesialisasi: %s\nStatus: AKTIF\n\nSilakan bergabung ke grup teknisi %s untuk menerima notifikasi laporan baru:\n%s\n\nGunakan /tugas untuk melihat tugas aktif Anda.",
+				tech.FullName, specLabel, specLabel, inviteURL,
+			)
+		} else {
+			text = fmt.Sprintf(
+				"Aktivasi berhasil.\nNama: %s\nSpesialisasi: %s\nStatus: AKTIF\n\nAnda akan menerima notifikasi laporan baru di grup spesialisasi Anda. Gunakan /tugas untuk melihat tugas aktif Anda.",
+				tech.FullName, specLabel,
+			)
+		}
+	} else {
+		if inviteURL != "" {
+			text = fmt.Sprintf(
+				"Halo %s.\nAkun teknisi Anda sudah aktif.\nSpesialisasi: %s\n\nLink grup teknisi %s:\n%s\n\nKetik /tugas untuk melihat daftar tugas yang sedang Anda tangani.",
+				tech.FullName, specLabel, specLabel, inviteURL,
+			)
+		} else {
+			text = fmt.Sprintf(
+				"Halo %s.\nAkun teknisi Anda sudah aktif.\nSpesialisasi: %s\n\nKetik /tugas untuk melihat daftar tugas yang sedang Anda tangani.",
+				tech.FullName, specLabel,
+			)
+		}
+	}
+
+	var markup *InlineKeyboardMarkup
+	if inviteURL != "" {
+		markup = &InlineKeyboardMarkup{
+			InlineKeyboard: [][]InlineKeyboardButton{
+				{
+					{
+						Text: fmt.Sprintf("Gabung Grup Teknisi %s", specLabel),
+						URL:  inviteURL,
+					},
+				},
+			},
+		}
+	}
+
+	_, err := h.bot.SendMessage(ctx, SendMessageRequest{
+		ChatID:                chatID,
+		Text:                  text,
+		DisableWebPagePreview: true,
+		ReplyMarkup:           markup,
+	})
+	if err != nil && h.logger != nil {
+		h.logger.WarnContext(ctx, "failed to send telegram activation reply", slog.String("error", err.Error()))
+	}
 }
 
 func (h *Handler) handleTasksCommand(ctx context.Context, msg *Message) {

@@ -28,6 +28,7 @@ import (
 	"ilapor/backend/internal/platform/httpx"
 	"ilapor/backend/internal/platform/logging"
 	"ilapor/backend/internal/report"
+	"ilapor/backend/internal/sla"
 	"ilapor/backend/internal/storage"
 	"ilapor/backend/internal/technician"
 	"ilapor/backend/internal/telegram"
@@ -308,6 +309,20 @@ func main() {
 		}()
 	}
 
+	if hasRole("sla") {
+		slaScanner := sla.NewScanner(db, clk, logger, sla.Config{
+			ScanInterval: cfg.SLAScanInterval,
+		})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			logger.Info("starting worker SLA 24/7 scanner role",
+				slog.String("scan_interval", cfg.SLAScanInterval.String()),
+			)
+			slaScanner.RunLoop(ctx)
+		}()
+	}
+
 	if cfg.TelegramEnabled && strings.TrimSpace(cfg.TelegramBotToken) == "" {
 		logger.Warn("TELEGRAM_ENABLED is true but TELEGRAM_BOT_TOKEN is empty; skipping telegram outbox and poller roles")
 	} else if cfg.TelegramEnabled {
@@ -333,7 +348,8 @@ func main() {
 		}
 
 		if hasRole("telegram") {
-			tgHandler := telegram.NewHandler(outboxClient, techSvc, repSvc, attSvc, outboxRepo, store, cfg.UploadMaxBytes, logger)
+			tgHandler := telegram.NewHandler(outboxClient, techSvc, repSvc, attSvc, outboxRepo, store, cfg.UploadMaxBytes, logger).
+				WithGroupInviteURLs(cfg.TelegramClassroomGroupInviteURL, cfg.TelegramInfraGroupInviteURL)
 			tgPoller := telegram.NewPoller(db, pollerClient, tgHandler, logger, telegram.PollerConfig{
 				PollTimeout: cfg.TelegramPollTimeout,
 			})

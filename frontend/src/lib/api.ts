@@ -184,6 +184,55 @@ export interface PaginationMeta {
   total: number;
 }
 
+export interface SLAPrioritySummary {
+  priority_score: number;
+  total_reports: number;
+  open_reports: number;
+  completed_reports: number;
+  response_met: number;
+  response_breached: number;
+  resolution_met: number;
+  resolution_breached: number;
+  response_compliance_pct: number | null;
+  resolution_compliance_pct: number | null;
+}
+
+export interface SLASummary {
+  evaluated_at: string;
+  from?: string;
+  to?: string;
+  total_reports: number;
+  open_reports: number;
+  completed_reports: number;
+  needs_review_reports: number;
+  rejected_reports: number;
+  review_breached: number;
+  active_breached_reports: number;
+  response_met: number;
+  response_breached: number;
+  resolution_met: number;
+  resolution_breached: number;
+  response_compliance_pct: number | null;
+  resolution_compliance_pct: number | null;
+  by_priority: SLAPrioritySummary[];
+}
+
+export interface InAppNotificationItem {
+  id: string;
+  report_id?: string;
+  event_type: string;
+  ticket_code?: string;
+  title: string;
+  message: string;
+  report_status?: ReportStatus;
+  read_at?: string;
+  created_at: string;
+}
+
+export interface InAppNotificationMeta extends PaginationMeta {
+  unread_count: number;
+}
+
 export interface FieldError {
   field: string;
   message: string;
@@ -473,6 +522,41 @@ export const api = {
       {
         method: "PATCH",
         body: JSON.stringify(payload),
+      }
+    );
+    return res.data;
+  },
+
+  // Admin SLA 24/7 compliance summary
+  async getAdminSLASummary(
+    params: { from?: string; to?: string } = {}
+  ): Promise<SLASummary> {
+    const qs = new URLSearchParams();
+    if (params.from) qs.set("from", params.from);
+    if (params.to) qs.set("to", params.to);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    const res = await requestJson<{ data: SLASummary }>(`/api/v1/admin/sla/summary${suffix}`);
+    return res.data;
+  },
+
+  // Authenticated user-scoped in-app notifications ([D-16])
+  async listNotifications(
+    params: { unread_only?: boolean; page?: number; page_size?: number } = {}
+  ): Promise<{ data: InAppNotificationItem[]; meta: InAppNotificationMeta }> {
+    const qs = new URLSearchParams();
+    if (params.unread_only) qs.set("unread_only", "true");
+    if (params.page) qs.set("page", String(params.page));
+    if (params.page_size) qs.set("page_size", String(params.page_size));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return requestJson<{ data: InAppNotificationItem[]; meta: InAppNotificationMeta }>(
+      `/api/v1/notifications${suffix}`
+    );
+  },
+  async markNotificationRead(id: string): Promise<InAppNotificationItem> {
+    const res = await requestJson<{ data: InAppNotificationItem }>(
+      `/api/v1/notifications/${encodeURIComponent(id)}/read`,
+      {
+        method: "POST",
       }
     );
     return res.data;

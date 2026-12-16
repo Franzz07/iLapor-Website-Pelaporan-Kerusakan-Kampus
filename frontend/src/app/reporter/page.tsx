@@ -1,14 +1,14 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   api,
   ApiError,
   AuthUser,
+  InAppNotificationItem,
   LocationCategory,
   ReportItem,
-  ReportStatus,
   StatusHistoryEntry,
 } from "@/lib/api";
 import {
@@ -43,8 +43,8 @@ interface MediaPreview {
 
 function categoryThumbnail(cat?: LocationCategory | null): string {
   return cat === "PUBLIC_INFRASTRUCTURE"
-    ? "/images/category-infrastructure.jpg"
-    : "/images/category-classroom.jpg";
+    ? "/images/category-infrastructure.webp"
+    : "/images/category-classroom.webp";
 }
 
 export default function ReporterDashboardPage() {
@@ -88,6 +88,10 @@ export default function ReporterDashboardPage() {
     withoutGps: boolean;
   } | null>(null);
   const [activeTab, setActiveTab] = useState<"reports" | "notifications">("reports");
+  const [notifications, setNotifications] = useState<InAppNotificationItem[]>([]);
+  const [unreadNotifCount, setUnreadNotifCount] = useState(0);
+  const [loadingNotifs, setLoadingNotifs] = useState(false);
+  const [markingNotifId, setMarkingNotifId] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -150,6 +154,40 @@ export default function ReporterDashboardPage() {
     }
   }, []);
 
+  const loadNotifications = useCallback(async () => {
+    setLoadingNotifs(true);
+    try {
+      const res = await api.listNotifications({ page: 1, page_size: 30 });
+      setNotifications(res.data || []);
+      setUnreadNotifCount(res.meta?.unread_count || 0);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        router.replace("/login");
+        return;
+      }
+      setErrorMsg(err instanceof Error ? err.message : "Gagal memuat notifikasi.");
+    } finally {
+      setLoadingNotifs(false);
+    }
+  }, [router]);
+
+  const handleMarkNotificationRead = useCallback(async (id: string) => {
+    setMarkingNotifId(id);
+    try {
+      const updated = await api.markNotificationRead(id);
+      setNotifications((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, read_at: updated.read_at } : item))
+      );
+      setUnreadNotifCount((prev) => Math.max(0, prev - 1));
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Gagal menandai notifikasi telah dibaca."
+      );
+    } finally {
+      setMarkingNotifId(null);
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     api
@@ -168,6 +206,7 @@ export default function ReporterDashboardPage() {
         setUser(u);
         setAuthChecking(false);
         void loadReports(1, "");
+        void loadNotifications();
       })
       .catch(() => {
         if (active) router.replace("/login");
@@ -175,7 +214,7 @@ export default function ReporterDashboardPage() {
     return () => {
       active = false;
     };
-  }, [router, loadReports]);
+  }, [router, loadReports, loadNotifications]);
 
   const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
@@ -334,6 +373,7 @@ export default function ReporterDashboardPage() {
       setVideos([]);
 
       await loadReports(1, statusFilter);
+      void loadNotifications();
       await loadReportDetail(outcome.report.id);
       setActiveTab("reports");
       setMobileSection("list");
@@ -357,57 +397,6 @@ export default function ReporterDashboardPage() {
 
   const isBusy = submitStage !== "idle";
   const totalSelectedFiles = photos.length + videos.length;
-
-  const inAppNotifications = useMemo(() => {
-    return reports.map((rep) => {
-      let title = `Laporan ${rep.ticket_code} diterima`;
-      let body = "Menunggu klasifikasi otomatis.";
-      let tone = "border-line bg-white";
-
-      switch (rep.status) {
-        case "DISPATCHED":
-          title = `${rep.ticket_code} diteruskan ke Teknisi`;
-          body = rep.damage_summary || "Menunggu teknisi mengambil tugas.";
-          tone = "border-[#93C5FD] bg-[#EFF6FF]";
-          break;
-        case "NEEDS_REVIEW":
-          title = `${rep.ticket_code} ditinjau Admin`;
-          body = "Menunggu penetapan kategori & prioritas oleh Admin.";
-          tone = "border-[#F59E0B] bg-[#FFFBEB]";
-          break;
-        case "ASSIGNED":
-          title = `${rep.ticket_code} diambil Teknisi`;
-          body = `Ditangani oleh ${rep.assignee?.full_name || "Teknisi"}.`;
-          tone = "border-[#A5B4FC] bg-[#EEF2FF]";
-          break;
-        case "IN_PROGRESS":
-          title = `${rep.ticket_code} sedang dikerjakan`;
-          body = `${rep.assignee?.full_name || "Teknisi"} sedang memperbaiki fasilitas.`;
-          tone = "border-[#C084FC] bg-[#FAF5FF]";
-          break;
-        case "COMPLETED":
-          title = `${rep.ticket_code} selesai diperbaiki`;
-          body = "Perbaikan tuntas beserta dokumentasi hasil.";
-          tone = "border-[#34D399] bg-[#ECFDF5]";
-          break;
-        case "REJECTED":
-          title = `${rep.ticket_code} ditolak Admin`;
-          body = "Laporan ditandai tidak valid atau duplikat.";
-          tone = "border-crimson/40 bg-blush";
-          break;
-      }
-      return {
-        id: rep.id,
-        ticketCode: rep.ticket_code,
-        status: rep.status,
-        category: rep.location_category,
-        title,
-        body,
-        updatedAt: rep.updated_at,
-        tone,
-      };
-    });
-  }, [reports]);
 
   if (authChecking || !user) {
     return (
@@ -532,14 +521,14 @@ export default function ReporterDashboardPage() {
                           value: "CLASSROOM" as const,
                           title: "Ruang Kelas",
                           sub: "AC, proyektor, kursi",
-                          img: "/images/category-classroom.jpg",
+                          img: "/images/category-classroom.webp",
                           alt: "Ilustrasi fasilitas ruang kelas",
                         },
                         {
                           value: "PUBLIC_INFRASTRUCTURE" as const,
                           title: "Infrastruktur",
                           sub: "Toilet, lift, koridor",
-                          img: "/images/category-infrastructure.jpg",
+                          img: "/images/category-infrastructure.webp",
                           alt: "Ilustrasi infrastruktur umum kampus",
                         },
                       ] as const
@@ -562,8 +551,9 @@ export default function ReporterDashboardPage() {
                             <img
                               src={opt.img}
                               alt={opt.alt}
-                              width={1200}
-                              height={896}
+                              width={640}
+                              height={478}
+                              fetchPriority="high"
                               className="aspect-[16/9] w-full object-cover"
                             />
                           </div>
@@ -895,14 +885,30 @@ export default function ReporterDashboardPage() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setActiveTab("notifications")}
-                    className={`min-h-[44px] rounded-xl px-3.5 py-2 text-xs font-extrabold transition-colors ${
+                    onClick={() => {
+                      setActiveTab("notifications");
+                      void loadNotifications();
+                    }}
+                    className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold transition-colors ${
                       activeTab === "notifications"
                         ? "bg-crimson text-white"
                         : "bg-cream text-ink hover:bg-stonewarm"
                     }`}
                   >
-                    Notifikasi ({inAppNotifications.length})
+                    <span>Notifikasi</span>
+                    {unreadNotifCount > 0 ? (
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[11px] font-extrabold ${
+                          activeTab === "notifications"
+                            ? "bg-white text-crimson-dark"
+                            : "bg-crimson text-white"
+                        }`}
+                      >
+                        {unreadNotifCount}
+                      </span>
+                    ) : (
+                      <span>({notifications.length})</span>
+                    )}
                   </button>
                 </div>
 
@@ -931,19 +937,24 @@ export default function ReporterDashboardPage() {
                     type="button"
                     onClick={() => {
                       void loadReports(page, statusFilter);
+                      void loadNotifications();
                       if (selectedReport) void loadReportDetail(selectedReport.id);
                     }}
-                    disabled={loadingReports}
+                    disabled={loadingReports || loadingNotifs}
                     className="min-h-[44px] rounded-xl border border-fieldline bg-white px-3.5 py-2 text-xs font-bold text-ink hover:bg-stonewarm disabled:opacity-50"
                   >
-                    {loadingReports ? "Memuat..." : "Segarkan"}
+                    {loadingReports || loadingNotifs ? "Memuat..." : "Segarkan"}
                   </button>
                 </div>
               </div>
 
               {activeTab === "notifications" ? (
                 <div className="mt-4 space-y-2.5">
-                  {inAppNotifications.length === 0 ? (
+                  {loadingNotifs && notifications.length === 0 ? (
+                    <div className="py-8 text-center text-sm font-medium text-muted">
+                      Memuat notifikasi...
+                    </div>
+                  ) : notifications.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-fieldline px-4 py-8 text-center">
                       <p className="text-sm font-semibold text-ink">Belum ada notifikasi</p>
                       <p className="mt-1 text-xs text-muted">
@@ -951,37 +962,80 @@ export default function ReporterDashboardPage() {
                       </p>
                     </div>
                   ) : (
-                    inAppNotifications.map((n) => (
-                      <button
-                        key={n.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveTab("reports");
-                          void loadReportDetail(n.id);
-                        }}
-                        className={`flex w-full items-start gap-3 rounded-2xl border p-3.5 text-left transition-colors hover:border-crimson ${n.tone}`}
-                      >
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={categoryThumbnail(n.category)}
-                          alt=""
-                          width={120}
-                          height={90}
-                          loading="lazy"
-                          className="h-14 w-14 shrink-0 rounded-xl object-cover"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-xs font-extrabold text-ink">{n.title}</span>
-                            <StatusBadge status={n.status as ReportStatus} />
+                    notifications.map((n) => {
+                      const isUnread = !n.read_at;
+                      return (
+                        <div
+                          key={n.id}
+                          className={`rounded-2xl border p-3.5 transition-colors ${
+                            isUnread
+                              ? "border-crimson/45 bg-blush/35"
+                              : "border-line bg-white"
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-start justify-between gap-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {isUnread && (
+                                  <span
+                                    aria-label="Belum dibaca"
+                                    className="inline-block h-2 w-2 shrink-0 rounded-full bg-crimson"
+                                  />
+                                )}
+                                <span className="text-xs font-extrabold text-ink">
+                                  {n.title}
+                                </span>
+                                {n.ticket_code && (
+                                  <span className="font-mono text-[11px] font-bold text-muted">
+                                    {n.ticket_code}
+                                  </span>
+                                )}
+                                {n.report_status && <StatusBadge status={n.report_status} />}
+                              </div>
+                              <p className="mt-1 text-xs text-ink">{n.message}</p>
+                              <div className="mt-1.5 text-[11px] text-muted">
+                                {formatJakartaDate(n.created_at)}
+                              </div>
+                            </div>
                           </div>
-                          <p className="mt-1 text-xs text-muted">{n.body}</p>
-                          <div className="mt-1.5 text-[11px] text-muted">
-                            {formatJakartaDate(n.updatedAt)}
+
+                          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                            {n.report_id && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const targetId = n.report_id;
+                                  if (isUnread) {
+                                    void handleMarkNotificationRead(n.id);
+                                  }
+                                  setActiveTab("reports");
+                                  if (targetId) {
+                                    void loadReportDetail(targetId);
+                                  }
+                                }}
+                                className="min-h-[40px] rounded-xl border border-fieldline bg-white px-3 py-1.5 text-xs font-bold text-ink hover:bg-stonewarm"
+                              >
+                                Lihat Laporan
+                              </button>
+                            )}
+                            {isUnread ? (
+                              <button
+                                type="button"
+                                disabled={markingNotifId === n.id}
+                                onClick={() => void handleMarkNotificationRead(n.id)}
+                                className="min-h-[40px] rounded-xl bg-crimson px-3 py-1.5 text-xs font-bold text-white transition-colors hover:bg-crimson-dark disabled:opacity-50"
+                              >
+                                {markingNotifId === n.id ? "Menyimpan..." : "Tandai dibaca"}
+                              </button>
+                            ) : (
+                              <span className="text-[11px] font-semibold text-muted">
+                                Sudah dibaca
+                              </span>
+                            )}
                           </div>
                         </div>
-                      </button>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               ) : (

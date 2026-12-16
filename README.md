@@ -321,6 +321,37 @@ docker compose exec api /app/seed
   docker compose up -d --build
   ```
 
+---
+
+## 13. SLA 24/7 Scanner, Escalation Monitoring, & Notifikasi In-App (Phase 6)
+
+- **Aturan SLA Kalender 24/7 (Default Resmi):**
+  - Target waktu dihitung sejak `reports.created_at` (untuk respons dan penyelesaian) serta `reports.needs_review_at` (untuk tinjauan manual):
+    - Prioritas 5 (Kritis): Respons `15m`, Penyelesaian `24h`
+    - Prioritas 4 (Tinggi): Respons `1h`, Penyelesaian `48h`
+    - Prioritas 3 (Sedang): Respons `4h`, Penyelesaian `72h`
+    - Prioritas 1 dan 2 (Rendah / Sangat Rendah): Respons `12h`, Penyelesaian `120h`
+    - Tinjauan Manual (`NEEDS_REVIEW`): `15m` (`SLA_MANUAL_REVIEW`)
+    - Interval pemindaian Worker: `30s` (`SLA_SCAN_INTERVAL`)
+  - Nilai durasi dapat diperpendek melalui variabel environment `SLA_*` khusus untuk pengujian/demo tanpa mengubah nilai default resmi di kode maupun `.env.example`.
+- **SLA 24/7 Scanner (`internal/sla`, Worker role `sla`):**
+  - Berjalan sebagai goroutine terpisah di container `worker` ketika `WORKER_ROLES` memuat `sla`, melakukan pemindaian awal segera saat startup (untuk pemulihan cepat setelah Worker restart) dan berulang setiap `SLA_SCAN_INTERVAL`.
+  - Seluruh eskalasi dijalankan secara atomik dalam satu transaksi PostgreSQL menggunakan `FOR UPDATE OF r SKIP LOCKED`:
+    1. **Manual Review SLA (`NEEDS_REVIEW` melewati `review_due_at`):** ditujukan ke grup aktif `ADMIN_ALERT`.
+    2. **P5 Response SLA (`DISPATCHED`, P5 melewati `response_due_at`):** ditujukan ke grup aktif `ESCALATION` dengan fallback otomatis ke grup aktif `ADMIN_ALERT` (`[D-18]`).
+    3. **P1-P4 Response SLA (`DISPATCHED`, P1-P4 melewati `response_due_at`):** ditujukan ke **kedua** grup aktif `ADMIN_ALERT` dan `TECHNICIAN_GROUP` sesuai `location_category`.
+    4. **Resolution SLA (`DISPATCHED`, `ASSIGNED`, `IN_PROGRESS` melewati `resolution_due_at`):** ditujukan ke grup aktif `ADMIN_ALERT`, ditambah DM Telegram ke teknisi penanggung jawab pada status `ASSIGNED` dan `IN_PROGRESS` bila `telegram_private_chat_id` tersedia.
+  - Apabila grup tujuan wajib belum terdaftar di Dashboard Admin, scanner mencatat `WARN` terstruktur (dengan cooldown deduplikasi log), **tidak** mengisi `*_escalated_at`, dan mencoba kembali pada siklus berikutnya.
+  - Saat grup tujuan tersedia, scanner mengisi `*_escalated_at`, mencatat satu entri `report_status_history` (`actor_type = 'SYSTEM'`, status tidak berubah, catatan menyatakan eskalasi dimasukkan ke antrean notifikasi), dan memasukkan baris outbox idempoten ke tabel `notifications`.
+  - Laporan berstatus `SUBMITTED`, `COMPLETED`, atau `REJECTED` tidak diproses sebagai pelanggaran SLA.
+- **Alert Event-Driven & Ringkasan SLA Admin:**
+  - `AI_FAILED` (saat laporan masuk `NEEDS_REVIEW`) mengirim alert ke `ADMIN_ALERT`; `CRITICAL_REPORT` (saat laporan diklasifikasikan P5 oleh AI maupun Admin) mengirim alert ke `ESCALATION` (fallback `ADMIN_ALERT`). Kedua event memakai outbox idempoten tanpa mengubah status laporan apabila pengiriman gagal.
+  - Endpoint `GET /api/v1/admin/sla/summary` (khusus `ADMIN`, mendukung query `?from=&to=` berformat `RFC3339` atau `YYYY-MM-DD`) menyajikan ringkasan kepatuhan SLA keseluruhan dan per tingkat prioritas (`P5` hingga `P1`), terintegrasi bersama filter `SLA Terlewat` (`sla_breached=true`) dan indikator batas waktu di `/admin`.
+- **Notifikasi In-App Pelapor (`[D-16]`):**
+  - Endpoint `GET /api/v1/notifications` dan `POST /api/v1/notifications/{id}/read` bersifat terautentikasi dan terisolasi ketat per `recipient_user_id` (notifikasi milik pengguna lain mengembalikan `404 NOT_FOUND`).
+  - Terintegrasi pada tab **Notifikasi** di `/reporter` dengan penghitung belum dibaca dan tombol **Tandai dibaca**.
+
+
 
 
 
