@@ -415,7 +415,7 @@ export default function ReporterDashboardPage() {
     <div className="min-h-screen bg-canvas text-ink">
       <TopNavbar user={user} activeRole="REPORTER" />
 
-      <main id="konten-utama" className="mx-auto max-w-7xl px-4 py-5 sm:px-6 sm:py-7">
+      <main id="konten-utama" className="mx-auto max-w-7xl px-4 pb-24 pt-5 sm:px-6 sm:pb-20 sm:pt-7">
         {/* Mobile View Switcher (keeps mobile reporting uncluttered) */}
         <div
           role="tablist"
@@ -1317,6 +1317,39 @@ export default function ReporterDashboardPage() {
           </section>
         </div>
       </main>
+
+      {/* Floating Customer Service WhatsApp button (Reporter only) */}
+      <a
+        href="https://wa.me/6282318645112?s=t"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Hubungi Customer Service via WhatsApp 0823-1864-5112 jika ada gangguan atau bug website"
+        title="Ada gangguan atau bug website? Hubungi CS via WhatsApp (0823-1864-5112)"
+        className="fixed bottom-4 right-4 z-40 inline-flex min-h-[46px] items-center gap-2.5 rounded-full border border-fieldline bg-white py-2 pl-2.5 pr-4 text-ink shadow-md transition-colors hover:border-[#15803D] hover:bg-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] focus-visible:ring-offset-2 sm:bottom-6 sm:right-6"
+      >
+        <span
+          aria-hidden="true"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#15803D] text-white"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="h-4 w-4"
+          >
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+          </svg>
+        </span>
+        <span className="flex flex-col leading-tight">
+          <span className="text-xs font-extrabold text-ink">CS Gangguan</span>
+          <span className="hidden text-[11px] font-semibold text-muted sm:inline">
+            0823-1864-5112
+          </span>
+        </span>
+      </a>
     </div>
   );
 }
