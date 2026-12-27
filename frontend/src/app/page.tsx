@@ -3,8 +3,10 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { api, AuthUser } from "@/lib/api";
+import { api, AuthUser, IS_DEMO_MODE } from "@/lib/api";
+import { setDemoRole } from "@/lib/demo-data";
 import { BrandLogoMark, CrimsonArcsBackdrop } from "@/components/campus-visuals";
+import { DemoModeBanner } from "@/components/demo-banner";
 
 export default function HomePage() {
   const router = useRouter();
@@ -32,6 +34,11 @@ export default function HomePage() {
   }, []);
 
   const handleCreateReportClick = () => {
+    if (IS_DEMO_MODE) {
+      setDemoRole("REPORTER");
+      router.push("/reporter");
+      return;
+    }
     if (user?.role === "ADMIN") {
       router.push("/admin");
     } else if (user?.role === "REPORTER") {
@@ -55,6 +62,7 @@ export default function HomePage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-ink">
+      <DemoModeBanner />
       {/* Header Navigasi */}
       <header className="sticky top-0 z-30 border-b border-line bg-canvas/95 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
@@ -67,7 +75,30 @@ export default function HomePage() {
           </Link>
 
           <nav aria-label="Navigasi utama" className="flex items-center gap-2.5">
-            {user ? (
+            {IS_DEMO_MODE ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDemoRole("REPORTER");
+                    router.push("/reporter");
+                  }}
+                  className="inline-flex min-h-[44px] items-center rounded-xl border border-fieldline bg-white px-4 py-2 text-xs font-bold text-ink transition-colors hover:bg-stonewarm sm:text-sm"
+                >
+                  Pratinjau Pelapor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDemoRole("ADMIN");
+                    router.push("/admin");
+                  }}
+                  className="inline-flex min-h-[44px] items-center rounded-xl bg-crimson px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-crimson-dark sm:text-sm"
+                >
+                  Pratinjau Admin
+                </button>
+              </>
+            ) : user ? (
               <>
                 <span className="hidden max-w-[160px] truncate text-xs font-semibold text-muted sm:inline">
                   {user.full_name}
@@ -123,7 +154,7 @@ export default function HomePage() {
                   perkembangan perbaikannya hingga selesai.
                 </p>
 
-                <div className="mt-7">
+                <div className="mt-7 flex flex-wrap items-center gap-3">
                   <button
                     type="button"
                     onClick={handleCreateReportClick}
@@ -145,6 +176,19 @@ export default function HomePage() {
                     </svg>
                     <span>Buat Laporan</span>
                   </button>
+
+                  {IS_DEMO_MODE && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDemoRole("ADMIN");
+                        router.push("/admin");
+                      }}
+                      className="inline-flex min-h-[56px] w-full items-center justify-center rounded-2xl border border-canvas/70 bg-crimson-deep/70 px-6 py-4 text-sm font-extrabold text-white transition-colors hover:bg-crimson-deep sm:min-h-[60px] sm:w-auto sm:text-base"
+                    >
+                      Pratinjau Dashboard Admin
+                    </button>
+                  )}
                 </div>
               </div>
 

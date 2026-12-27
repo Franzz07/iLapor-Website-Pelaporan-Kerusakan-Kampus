@@ -3,8 +3,10 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { api, ApiError, UserRole } from "@/lib/api";
+import { api, ApiError, IS_DEMO_MODE, isBackendUnavailableError, UserRole } from "@/lib/api";
+import { setDemoRole } from "@/lib/demo-data";
 import { AuthWaveDivider, BrandLogoMark } from "@/components/campus-visuals";
+import { DemoModeBanner } from "@/components/demo-banner";
 
 function roleHomePath(role: UserRole, nextCategory: string | null): string | null {
   switch (role) {
@@ -27,8 +29,9 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [nextCategory, setNextCategory] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [checkingSession, setCheckingSession] = useState(true);
+  const [checkingSession, setCheckingSession] = useState(!IS_DEMO_MODE);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [backendOfflineMsg, setBackendOfflineMsg] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
@@ -40,6 +43,11 @@ export default function LoginPage() {
   }, []);
 
   useEffect(() => {
+    if (IS_DEMO_MODE) {
+      setCheckingSession(false);
+      return;
+    }
+
     let active = true;
     const cat =
       typeof window !== "undefined"
@@ -58,10 +66,16 @@ export default function LoginPage() {
           setCheckingSession(false);
         }
       })
-      .catch(() => {
-        if (active) {
-          setCheckingSession(false);
+      .catch((err) => {
+        if (!active) return;
+        if (isBackendUnavailableError(err)) {
+          setBackendOfflineMsg(
+            err instanceof Error
+              ? err.message
+              : "Server backend sedang tidak aktif. Jalankan backend lokal untuk login."
+          );
         }
+        setCheckingSession(false);
       });
     return () => {
       active = false;
@@ -109,6 +123,7 @@ export default function LoginPage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas">
+      <DemoModeBanner />
       <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-3 sm:px-6">
         <Link
           href="/"
@@ -158,6 +173,50 @@ export default function LoginPage() {
           {/* Lower Crimson Form Sheet */}
           <div className="on-crimson bg-crimson px-6 pb-8 pt-3 text-white sm:px-8">
             <h1 className="text-xl font-extrabold tracking-tight text-white">Masuk</h1>
+
+            {backendOfflineMsg && (
+              <div
+                role="status"
+                className="mt-4 rounded-xl border border-[#F59E0B] bg-[#FEF3C7] px-3.5 py-2.5 text-xs font-semibold text-[#78350F]"
+              >
+                {backendOfflineMsg}
+              </div>
+            )}
+
+            {IS_DEMO_MODE && (
+              <div className="mt-4 rounded-xl border border-white/30 bg-white/15 p-3 text-xs text-white">
+                <p className="font-semibold leading-relaxed">
+                  Mode pratinjau aktif. Anda bisa langsung membuka tampilan dashboard dengan data
+                  contoh tanpa login server:
+                </p>
+                <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDemoRole("REPORTER");
+                      router.push(
+                        nextCategory
+                          ? `/reporter?category=${encodeURIComponent(nextCategory)}`
+                          : "/reporter"
+                      );
+                    }}
+                    className="min-h-[44px] rounded-xl bg-cream px-3 py-2 text-xs font-extrabold text-ink transition-colors hover:bg-white"
+                  >
+                    Pratinjau Pelapor
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDemoRole("ADMIN");
+                      router.push("/admin");
+                    }}
+                    className="min-h-[44px] rounded-xl bg-ink px-3 py-2 text-xs font-extrabold text-white transition-colors hover:bg-black"
+                  >
+                    Pratinjau Admin
+                  </button>
+                </div>
+              </div>
+            )}
 
             {errorMsg && (
               <div

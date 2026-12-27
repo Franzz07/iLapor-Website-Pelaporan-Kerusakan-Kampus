@@ -7,10 +7,14 @@ import {
   ApiError,
   AuthUser,
   InAppNotificationItem,
+  IS_DEMO_MODE,
+  isBackendUnavailableError,
   LocationCategory,
   ReportItem,
   StatusHistoryEntry,
 } from "@/lib/api";
+import { setDemoRole } from "@/lib/demo-data";
+import { BackendOfflineCard } from "@/components/demo-banner";
 import {
   ALLOWED_PHOTO_MIMES,
   ALLOWED_VIDEO_MIMES,
@@ -51,6 +55,7 @@ export default function ReporterDashboardPage() {
   const router = useRouter();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [backendOfflineMsg, setBackendOfflineMsg] = useState<string | null>(null);
 
   // Mobile-first view switcher so phone users see only the form during reporting
   const [mobileSection, setMobileSection] = useState<"form" | "list">("form");
@@ -188,33 +193,44 @@ export default function ReporterDashboardPage() {
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    api
-      .getMe()
-      .then(async (u) => {
-        if (!active) return;
-        if (u.role === "ADMIN") {
-          router.replace("/admin");
-          return;
-        }
-        if (u.role !== "REPORTER") {
-          await api.logout().catch(() => null);
-          router.replace("/login");
-          return;
-        }
-        setUser(u);
+  const checkSession = useCallback(async () => {
+    setAuthChecking(true);
+    setBackendOfflineMsg(null);
+    if (IS_DEMO_MODE) {
+      setDemoRole("REPORTER");
+    }
+    try {
+      const u = await api.getMe();
+      if (u.role === "ADMIN") {
+        router.replace("/admin");
+        return;
+      }
+      if (u.role !== "REPORTER") {
+        await api.logout().catch(() => null);
+        router.replace("/login");
+        return;
+      }
+      setUser(u);
+      setAuthChecking(false);
+      void loadReports(1, "");
+      void loadNotifications();
+    } catch (err) {
+      if (!IS_DEMO_MODE && isBackendUnavailableError(err)) {
+        setBackendOfflineMsg(
+          err instanceof Error
+            ? err.message
+            : "Server backend sedang tidak aktif. Jalankan backend lokal untuk membuka halaman Pelapor."
+        );
         setAuthChecking(false);
-        void loadReports(1, "");
-        void loadNotifications();
-      })
-      .catch(() => {
-        if (active) router.replace("/login");
-      });
-    return () => {
-      active = false;
-    };
+        return;
+      }
+      router.replace("/login");
+    }
   }, [router, loadReports, loadNotifications]);
+
+  useEffect(() => {
+    void checkSession();
+  }, [checkSession]);
 
   const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = e.target.files;
@@ -356,7 +372,9 @@ export default function ReporterDashboardPage() {
 
       setGpsFailure(null);
       setSuccessNotice({
-        message: outcome.confirmationMessage,
+        message: IS_DEMO_MODE
+          ? `${outcome.confirmationMessage} (Simulasi sementara di browser - tidak tersimpan ke server, tidak dikirim ke AI/Telegram).`
+          : outcome.confirmationMessage,
         withoutGps: !outcome.includedGps,
       });
       setDescription("");
@@ -397,6 +415,16 @@ export default function ReporterDashboardPage() {
 
   const isBusy = submitStage !== "idle";
   const totalSelectedFiles = photos.length + videos.length;
+
+  if (backendOfflineMsg) {
+    return (
+      <BackendOfflineCard
+        pageTitle="Halaman Pelapor"
+        message={backendOfflineMsg}
+        onRetry={() => void checkSession()}
+      />
+    );
+  }
 
   if (authChecking || !user) {
     return (
@@ -857,8 +885,17 @@ export default function ReporterDashboardPage() {
                     ? "Mengambil lokasi GPS..."
                     : submitStage === "submitting"
                       ? "Mengirim laporan..."
-                      : "Kirim Laporan"}
+                      : IS_DEMO_MODE
+                        ? "Kirim Laporan (Simulasi Lokal)"
+                        : "Kirim Laporan"}
                 </button>
+
+                {IS_DEMO_MODE && (
+                  <p className="text-center text-[11px] font-medium text-muted">
+                    Mode pratinjau UI: laporan yang dikirim hanya disimpan sementara di memori
+                    browser dan akan hilang saat halaman dimuat ulang.
+                  </p>
+                )}
               </form>
             </div>
           </section>

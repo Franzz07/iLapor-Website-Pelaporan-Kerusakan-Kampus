@@ -1,10 +1,12 @@
 import type { NextConfig } from "next";
 
-const internalApiUrl = (process.env.INTERNAL_API_URL || "http://api:8080").replace(/\/+$/, "");
+const isNetlify = process.env.NETLIFY === "true";
+const explicitInternalApiUrl = (process.env.INTERNAL_API_URL || "").replace(/\/+$/, "");
+const internalApiUrl = explicitInternalApiUrl || (!isNetlify ? "http://api:8080" : "");
 const proxyTimeoutMs = Number(process.env.API_PROXY_TIMEOUT_MS || "60000");
 
 const nextConfig: NextConfig = {
-  output: "standalone",
+  ...(isNetlify ? {} : { output: "standalone" as const }),
   poweredByHeader: false,
   experimental: {
     proxyTimeout: Number.isFinite(proxyTimeoutMs) && proxyTimeoutMs > 0 ? proxyTimeoutMs : 60000,
@@ -23,6 +25,9 @@ const nextConfig: NextConfig = {
     ];
   },
   async rewrites() {
+    if (!internalApiUrl) {
+      return [];
+    }
     return [
       {
         source: "/api/:path*",

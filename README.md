@@ -77,7 +77,8 @@
 ├── backend/                # Go Modular Monolith (cmd/api, cmd/worker, cmd/migrate, cmd/seed, internal/*, migrations/)
 ├── frontend/               # Next.js + TypeScript (src/app/{page,login,register,reporter,admin}, public/images/)
 ├── docs/                   # Dokumentasi arsitektur, skema DB, kontrak API, workflow & screenshots UI
-├── docker-compose.yml      # Orkestrasi postgres, api, worker, dan frontend
+├── docker-compose.yml      # Orkestrasi postgres, api, worker, dan frontend (demo lokal penuh)
+├── netlify.toml            # Konfigurasi deployment pratinjau frontend-only di Netlify Free
 └── .env.example            # Template konfigurasi environment (tanpa nilai rahasia)
 ```
 
@@ -104,14 +105,29 @@ curl http://localhost:3000/api/v1/readyz
 
 Setelah berjalan, buka aplikasi di `http://localhost:3000` dan hubungkan teknisi melalui bot Telegram [`@ilapor_tel_u_bot`](https://t.me/ilapor_tel_u_bot).
 
+### Pratinjau Frontend Publik (Netlify Free)
+
+Untuk kebutuhan peninjauan antarmuka web secara publik tanpa menyalakan backend lokal, repositori ini menyediakan konfigurasi deployment **frontend-only** melalui [`netlify.toml`](netlify.toml):
+
+1. Hubungkan repositori GitHub ke Netlify (**Add new site -> Import an existing project**). Netlify otomatis membaca `base = "frontend"`, `command = "npm run build"`, dan `publish = ".next"`.
+2. Tambahkan environment variable publik berikut di Netlify Site Configuration:
+   - `NEXT_PUBLIC_DEMO_MODE=true`
+3. Deploy situs. Pada mode pratinjau ini:
+   - Halaman Beranda (`/`), Pelapor (`/reporter`), dan Dashboard Admin (`/admin`) dapat dibuka langsung dengan **data contoh simulasi** yang terisolasi di memori browser (tanpa panggilan ke backend/PostgreSQL).
+   - Perubahan, penambahan teknisi, kode aktivasi, atau konfigurasi grup Telegram hanya simulasi visual sementara dan diberi label jelas pada antarmuka.
+   - Jangan pernah menambahkan secret backend (`GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `DATABASE_URL`, `SESSION_SECRET`) ke Netlify atau variabel `NEXT_PUBLIC_*`.
+
+Untuk demo sistem lengkap (login asli, PostgreSQL, Gemini Vision AI, Bot Telegram, dan SLA 24/7), tetap jalankan `docker compose up -d --build` secara lokal (serta `ngrok` jika diperlukan akses publik ke backend lokal).
+
 ### Menjalankan Pengujian
 
 ```bash
 # Unit test & race detector backend (offline, tanpa kuota Gemini/Telegram)
 go -C backend test -race ./...
 
-# Pengecekan TypeScript frontend
+# Pengecekan TypeScript & unit test frontend
 npm --prefix frontend run lint
+node --test frontend/tests/*.test.mjs
 ```
 
 ---

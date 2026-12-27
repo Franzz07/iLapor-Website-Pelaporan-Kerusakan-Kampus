@@ -7,6 +7,8 @@ import {
   ApiError,
   AuthUser,
   ClassificationChangeEntry,
+  IS_DEMO_MODE,
+  isBackendUnavailableError,
   LocationCategory,
   ReportItem,
   SLASummary,
@@ -16,6 +18,8 @@ import {
   TelegramGroupItem,
   TelegramGroupPurpose,
 } from "@/lib/api";
+import { setDemoRole } from "@/lib/demo-data";
+import { BackendOfflineCard } from "@/components/demo-banner";
 import { TopNavbar } from "@/components/navbar";
 import { CrimsonArcsBackdrop } from "@/components/campus-visuals";
 import {
@@ -42,7 +46,11 @@ export default function AdminDashboardPage() {
   const router = useRouter();
   const [user, setUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState(true);
+  const [backendOfflineMsg, setBackendOfflineMsg] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<"reports" | "technicians">("reports");
+  const demoSuffix = IS_DEMO_MODE
+    ? " (Simulasi visual sementara - tidak tersimpan ke server)"
+    : "";
 
   // Reports state & filters
   const [reports, setReports] = useState<ReportItem[]>([]);
@@ -194,35 +202,46 @@ export default function AdminDashboardPage() {
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    api
-      .getMe()
-      .then(async (u) => {
-        if (!active) return;
-        if (u.role === "REPORTER") {
-          router.replace("/reporter");
-          return;
-        }
-        if (u.role !== "ADMIN") {
-          await api.logout().catch(() => null);
-          router.replace("/login");
-          return;
-        }
-        setUser(u);
+  const checkSession = useCallback(async () => {
+    setAuthChecking(true);
+    setBackendOfflineMsg(null);
+    if (IS_DEMO_MODE) {
+      setDemoRole("ADMIN");
+    }
+    try {
+      const u = await api.getMe();
+      if (u.role === "REPORTER") {
+        router.replace("/reporter");
+        return;
+      }
+      if (u.role !== "ADMIN") {
+        await api.logout().catch(() => null);
+        router.replace("/login");
+        return;
+      }
+      setUser(u);
+      setAuthChecking(false);
+      void loadReports(1, "", "", "", "", false);
+      void loadSLASummary();
+      void loadTechnicians();
+      void loadTelegramGroups();
+    } catch (err) {
+      if (!IS_DEMO_MODE && isBackendUnavailableError(err)) {
+        setBackendOfflineMsg(
+          err instanceof Error
+            ? err.message
+            : "Server backend sedang tidak aktif. Jalankan backend lokal untuk membuka Dashboard Admin."
+        );
         setAuthChecking(false);
-        void loadReports(1, "", "", "", "", false);
-        void loadSLASummary();
-        void loadTechnicians();
-        void loadTelegramGroups();
-      })
-      .catch(() => {
-        if (active) router.replace("/login");
-      });
-    return () => {
-      active = false;
-    };
+        return;
+      }
+      router.replace("/login");
+    }
   }, [router, loadReports, loadSLASummary, loadTechnicians, loadTelegramGroups]);
+
+  useEffect(() => {
+    void checkSession();
+  }, [checkSession]);
 
   useEffect(() => {
     if (!issuedLinkCode && !confirmDeleteTechId) return;
@@ -288,7 +307,7 @@ export default function AdminDashboardPage() {
         reason: editReason.trim(),
       });
       setSuccessMsg(
-        `Klasifikasi ${updated.ticket_code} disimpan (${formatCategoryLabel(updated.location_category)}, prioritas ${updated.priority_score}).`
+        `Klasifikasi ${updated.ticket_code} disimpan (${formatCategoryLabel(updated.location_category)}, prioritas ${updated.priority_score}).${demoSuffix}`
       );
       await loadReportDetail(updated.id);
       await loadReports(page, statusFilter, categoryFilter, priorityFilter, searchQuery, slaBreachedOnly);
@@ -329,7 +348,7 @@ export default function AdminDashboardPage() {
       }
       setModReason("");
       setSuccessMsg(
-        `Status ${updated.ticket_code} diperbarui menjadi ${formatStatusLabel(updated.status)}.`
+        `Status ${updated.ticket_code} diperbarui menjadi ${formatStatusLabel(updated.status)}.${demoSuffix}`
       );
       await loadReportDetail(updated.id);
       await loadReports(page, statusFilter, categoryFilter, priorityFilter, searchQuery, slaBreachedOnly);
@@ -352,7 +371,7 @@ export default function AdminDashboardPage() {
         specialization: newTechSpec,
       });
       setSuccessMsg(
-        `Teknisi ${created.full_name} (${formatCategoryLabel(created.specialization)}) berhasil ditambahkan.`
+        `Teknisi ${created.full_name} (${formatCategoryLabel(created.specialization)}) berhasil ditambahkan.${demoSuffix}`
       );
       setNewTechName("");
       await loadTechnicians();
@@ -375,7 +394,7 @@ export default function AdminDashboardPage() {
       setSuccessMsg(
         `Status teknisi ${updated.full_name} diubah menjadi ${
           updated.is_active ? "Aktif" : "Nonaktif"
-        }.`
+        }.${demoSuffix}`
       );
       await loadTechnicians();
     } catch (err) {
@@ -393,7 +412,7 @@ export default function AdminDashboardPage() {
         setIssuedLinkCode(null);
       }
       setConfirmDeleteTechId(null);
-      setSuccessMsg(`Teknisi ${tech.full_name} berhasil dihapus.`);
+      setSuccessMsg(`Teknisi ${tech.full_name} berhasil dihapus.${demoSuffix}`);
       await loadTechnicians();
     } catch (err) {
       setConfirmDeleteTechId(null);
@@ -414,7 +433,7 @@ export default function AdminDashboardPage() {
         specialization: nextSpec,
       });
       setSuccessMsg(
-        `Spesialisasi ${updated.full_name} diubah menjadi ${formatCategoryLabel(updated.specialization)}.`
+        `Spesialisasi ${updated.full_name} diubah menjadi ${formatCategoryLabel(updated.specialization)}.${demoSuffix}`
       );
       await loadTechnicians();
     } catch (err) {
@@ -430,7 +449,9 @@ export default function AdminDashboardPage() {
     try {
       const issue = await api.createTechnicianLinkCode(tech.id);
       setIssuedLinkCode({ techName: tech.full_name, issue });
-      setSuccessMsg(`Kode aktivasi Telegram untuk ${tech.full_name} berhasil dibuat.`);
+      setSuccessMsg(
+        `Kode aktivasi Telegram untuk ${tech.full_name} berhasil dibuat.${demoSuffix}`
+      );
       await loadTechnicians();
     } catch (err) {
       setErrorMsg(
@@ -470,7 +491,9 @@ export default function AdminDashboardPage() {
         specialization: groupPurposeInput === "TECHNICIAN_GROUP" ? groupSpecInput : undefined,
         is_active: true,
       });
-      setSuccessMsg(`Konfigurasi grup Telegram "${saved.title}" (${saved.chat_id}) disimpan.`);
+      setSuccessMsg(
+        `Konfigurasi grup Telegram "${saved.title}" (${saved.chat_id}) disimpan.${demoSuffix}`
+      );
       setGroupChatIDInput("");
       setGroupTitleInput("");
       await loadTelegramGroups();
@@ -487,13 +510,23 @@ export default function AdminDashboardPage() {
     try {
       const updated = await api.updateTelegramGroup(grp.id, { is_active: !grp.is_active });
       setSuccessMsg(
-        `Grup "${updated.title}" diubah menjadi ${updated.is_active ? "Aktif" : "Nonaktif"}.`
+        `Grup "${updated.title}" diubah menjadi ${updated.is_active ? "Aktif" : "Nonaktif"}.${demoSuffix}`
       );
       await loadTelegramGroups();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal mengubah status grup Telegram.");
     }
   };
+
+  if (backendOfflineMsg) {
+    return (
+      <BackendOfflineCard
+        pageTitle="Dashboard Admin"
+        message={backendOfflineMsg}
+        onRetry={() => void checkSession()}
+      />
+    );
+  }
 
   if (authChecking || !user) {
     return (
@@ -715,6 +748,12 @@ export default function AdminDashboardPage() {
                   Berlaku hingga: {formatJakartaDate(issuedLinkCode.issue.expires_at)} WIB. Kode
                   otomatis hangus setelah dipakai sekali.
                 </p>
+                {IS_DEMO_MODE && (
+                  <p className="mt-2 rounded-xl border border-[#D97706] bg-[#FEF3C7] px-3 py-2 text-xs font-semibold text-[#78350F]">
+                    Simulasi UI saja: kode contoh ini tidak terdaftar di server dan tidak dapat
+                    mengaktifkan bot Telegram sungguhan.
+                  </p>
+                )}
               </section>
             )}
 
@@ -977,6 +1016,12 @@ export default function AdminDashboardPage() {
                   Masukkan Bot ke grup Telegram teknisi, lalu admin grup mengetik perintah{" "}
                   <code className="font-bold text-ink">/chatid</code> untuk mendapatkan Chat ID.
                 </p>
+                {IS_DEMO_MODE && (
+                  <p className="mt-2.5 rounded-xl border border-[#D97706] bg-[#FEF3C7] px-3 py-2 text-xs font-semibold text-[#78350F]">
+                    Simulasi visual saja: penyimpanan grup di mode pratinjau tidak terhubung ke
+                    server atau Telegram Bot API.
+                  </p>
+                )}
 
                 <form onSubmit={(e) => void handleSaveTelegramGroup(e)} className="mt-4 space-y-4">
                   <div>

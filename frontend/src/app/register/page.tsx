@@ -3,8 +3,9 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, IS_DEMO_MODE } from "@/lib/api";
 import { AuthWaveDivider, BrandLogoMark } from "@/components/campus-visuals";
+import { DemoModeBanner } from "@/components/demo-banner";
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -54,6 +55,7 @@ export default function RegisterPage() {
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas">
+      <DemoModeBanner />
       <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-3 sm:px-6">
         <Link
           href="/"
@@ -105,6 +107,13 @@ export default function RegisterPage() {
             <h1 className="text-xl font-extrabold tracking-tight text-white">
               Daftar Akun
             </h1>
+
+            {IS_DEMO_MODE && (
+              <p className="mt-3 rounded-xl border border-white/30 bg-white/15 px-3 py-2 text-xs font-medium text-white">
+                Mode pratinjau: pendaftaran di bawah hanya simulasi sementara di browser dan tidak
+                membuat akun di database server.
+              </p>
+            )}
 
             {errorMsg && (
               <div

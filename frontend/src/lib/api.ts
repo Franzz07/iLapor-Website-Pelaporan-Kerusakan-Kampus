@@ -1,3 +1,5 @@
+import { demoApi } from "./demo-data";
+
 export type UserRole = "REPORTER" | "ADMIN" | "TECHNICIAN";
 
 export interface AuthUser {
@@ -251,6 +253,12 @@ export class ApiError extends Error {
   }
 }
 
+export const IS_DEMO_MODE = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+
+export function isBackendUnavailableError(err: unknown): boolean {
+  return err instanceof ApiError && err.code === "BACKEND_UNAVAILABLE";
+}
+
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "").replace(/\/+$/, "");
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -259,15 +267,39 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     headers.set("Content-Type", "application/json");
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-    credentials: "include",
-    cache: "no-store",
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      credentials: "include",
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(
+      503,
+      "BACKEND_UNAVAILABLE",
+      "Server backend sedang tidak aktif atau tidak dapat dijangkau. Jalankan backend lokal untuk menggunakan fitur penuh."
+    );
+  }
 
-  const payload = await res.json().catch(() => null);
+  const contentType = res.headers.get("content-type") || "";
+  const isJSON = contentType.toLowerCase().includes("application/json");
+  const payload = isJSON ? await res.json().catch(() => null) : null;
+
   if (!res.ok) {
+    if (
+      res.status === 502 ||
+      res.status === 503 ||
+      res.status === 504 ||
+      (!isJSON && res.status >= 404)
+    ) {
+      throw new ApiError(
+        503,
+        "BACKEND_UNAVAILABLE",
+        "Server backend sedang tidak tersedia (offline). Jalankan backend lokal untuk mengakses data dan API sesungguhnya."
+      );
+    }
     const errObj = payload?.error;
     throw new ApiError(
       res.status,
@@ -276,16 +308,26 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
       Array.isArray(errObj?.details) ? errObj.details : []
     );
   }
+
+  if (payload === null) {
+    throw new ApiError(
+      503,
+      "BACKEND_UNAVAILABLE",
+      "Server backend tidak merespons dalam format API yang valid. Pastikan layanan backend sedang aktif."
+    );
+  }
   return payload as T;
 }
 
 export const api = {
   // Auth
   async getMe(): Promise<AuthUser> {
+    if (IS_DEMO_MODE) return demoApi.getMe();
     const res = await requestJson<{ data: { user: AuthUser } }>("/api/v1/auth/me");
     return res.data.user;
   },
   async login(email: string, password: string): Promise<AuthUser> {
+    if (IS_DEMO_MODE) return demoApi.login(email);
     const res = await requestJson<{ data: { user: AuthUser } }>("/api/v1/auth/login", {
       method: "POST",
       body: JSON.stringify({ email, password }),
@@ -293,6 +335,7 @@ export const api = {
     return res.data.user;
   },
   async register(full_name: string, email: string, password: string): Promise<AuthUser> {
+    if (IS_DEMO_MODE) return demoApi.register(full_name, email);
     const res = await requestJson<{ data: { user: AuthUser } }>("/api/v1/auth/register", {
       method: "POST",
       body: JSON.stringify({ full_name, email, password }),
@@ -300,11 +343,13 @@ export const api = {
     return res.data.user;
   },
   async logout(): Promise<void> {
+    if (IS_DEMO_MODE) return demoApi.logout();
     await requestJson("/api/v1/auth/logout", { method: "POST" });
   },
 
   // Reporter & general reports
   async createReport(formData: FormData): Promise<ReportItem> {
+    if (IS_DEMO_MODE) return demoApi.createReport(formData);
     const res = await requestJson<{ data: ReportItem }>("/api/v1/reports", {
       method: "POST",
       body: formData,
@@ -315,6 +360,7 @@ export const api = {
     data: ReportItem[];
     meta: PaginationMeta;
   }> {
+    if (IS_DEMO_MODE) return demoApi.listReports(params);
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== "") qs.set(k, String(v));
@@ -323,10 +369,12 @@ export const api = {
     return requestJson<{ data: ReportItem[]; meta: PaginationMeta }>(`/api/v1/reports${suffix}`);
   },
   async getReport(id: string): Promise<ReportItem> {
+    if (IS_DEMO_MODE) return demoApi.getReport(id);
     const res = await requestJson<{ data: ReportItem }>(`/api/v1/reports/${encodeURIComponent(id)}`);
     return res.data;
   },
   async getReportHistory(id: string): Promise<StatusHistoryEntry[]> {
+    if (IS_DEMO_MODE) return demoApi.getReportHistory(id);
     const res = await requestJson<{ data: StatusHistoryEntry[] }>(
       `/api/v1/reports/${encodeURIComponent(id)}/history`
     );
@@ -341,6 +389,7 @@ export const api = {
       gps_accuracy_m?: number;
     }
   ): Promise<ReportItem> {
+    if (IS_DEMO_MODE) return demoApi.updateReportLocation(id, payload);
     const res = await requestJson<{ data: ReportItem }>(
       `/api/v1/reports/${encodeURIComponent(id)}/location`,
       {
@@ -351,6 +400,7 @@ export const api = {
     return res.data;
   },
   async uploadBeforePhoto(reportId: string, file: File): Promise<AttachmentItem> {
+    if (IS_DEMO_MODE) return demoApi.uploadBeforePhoto(reportId);
     const fd = new FormData();
     fd.append("file", file);
     const res = await requestJson<{ data: AttachmentItem }>(
@@ -364,6 +414,7 @@ export const api = {
   async listAdminReports(
     params: Record<string, string | number | boolean | undefined> = {}
   ): Promise<{ data: ReportItem[]; meta: PaginationMeta }> {
+    if (IS_DEMO_MODE) return demoApi.listAdminReports(params);
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== "") qs.set(k, String(v));
@@ -381,6 +432,7 @@ export const api = {
       reason: string;
     }
   ): Promise<ReportItem> {
+    if (IS_DEMO_MODE) return demoApi.adminSetClassification(reportId, payload);
     const res = await requestJson<{ data: ReportItem }>(
       `/api/v1/admin/reports/${encodeURIComponent(reportId)}/classification`,
       {
@@ -391,12 +443,14 @@ export const api = {
     return res.data;
   },
   async getClassificationChanges(reportId: string): Promise<ClassificationChangeEntry[]> {
+    if (IS_DEMO_MODE) return demoApi.getClassificationChanges(reportId);
     const res = await requestJson<{ data: ClassificationChangeEntry[] }>(
       `/api/v1/admin/reports/${encodeURIComponent(reportId)}/classification-changes`
     );
     return res.data;
   },
   async adminRejectReport(reportId: string, reason: string): Promise<ReportItem> {
+    if (IS_DEMO_MODE) return demoApi.adminRejectReport(reportId, reason);
     const res = await requestJson<{ data: ReportItem }>(
       `/api/v1/admin/reports/${encodeURIComponent(reportId)}/reject`,
       {
@@ -407,6 +461,7 @@ export const api = {
     return res.data;
   },
   async adminReassignReport(reportId: string, reason: string): Promise<ReportItem> {
+    if (IS_DEMO_MODE) return demoApi.adminReassignReport(reportId, reason);
     const res = await requestJson<{ data: ReportItem }>(
       `/api/v1/admin/reports/${encodeURIComponent(reportId)}/reassign`,
       {
@@ -417,6 +472,7 @@ export const api = {
     return res.data;
   },
   async adminReopenReport(reportId: string, reason: string): Promise<ReportItem> {
+    if (IS_DEMO_MODE) return demoApi.adminReopenReport(reportId, reason);
     const res = await requestJson<{ data: ReportItem }>(
       `/api/v1/admin/reports/${encodeURIComponent(reportId)}/reopen`,
       {
@@ -431,6 +487,7 @@ export const api = {
   async listTechnicians(
     params: Record<string, string | number | boolean | undefined> = {}
   ): Promise<{ data: TechnicianProfile[]; meta: PaginationMeta }> {
+    if (IS_DEMO_MODE) return demoApi.listTechnicians();
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v !== undefined && v !== "") qs.set(k, String(v));
@@ -445,6 +502,7 @@ export const api = {
     specialization: LocationCategory;
     is_active?: boolean;
   }): Promise<TechnicianProfile> {
+    if (IS_DEMO_MODE) return demoApi.createTechnician(payload);
     const res = await requestJson<{ data: TechnicianProfile }>("/api/v1/admin/technicians", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -459,6 +517,7 @@ export const api = {
       is_active?: boolean;
     }
   ): Promise<TechnicianProfile> {
+    if (IS_DEMO_MODE) return demoApi.updateTechnician(id, payload);
     const res = await requestJson<{ data: TechnicianProfile }>(
       `/api/v1/admin/technicians/${encodeURIComponent(id)}`,
       {
@@ -469,6 +528,7 @@ export const api = {
     return res.data;
   },
   async setTechnicianStatus(id: string, is_active: boolean): Promise<TechnicianProfile> {
+    if (IS_DEMO_MODE) return demoApi.setTechnicianStatus(id, is_active);
     const res = await requestJson<{ data: TechnicianProfile }>(
       `/api/v1/admin/technicians/${encodeURIComponent(id)}/status`,
       {
@@ -479,11 +539,13 @@ export const api = {
     return res.data;
   },
   async deleteTechnician(id: string): Promise<void> {
+    if (IS_DEMO_MODE) return demoApi.deleteTechnician(id);
     await requestJson(`/api/v1/admin/technicians/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   },
   async createTechnicianLinkCode(id: string): Promise<TechnicianLinkCodeIssue> {
+    if (IS_DEMO_MODE) return demoApi.createTechnicianLinkCode(id);
     const res = await requestJson<{ data: TechnicianLinkCodeIssue }>(
       `/api/v1/admin/technicians/${encodeURIComponent(id)}/link-code`,
       {
@@ -493,6 +555,7 @@ export const api = {
     return res.data;
   },
   async listTelegramGroups(): Promise<TelegramGroupItem[]> {
+    if (IS_DEMO_MODE) return demoApi.listTelegramGroups();
     const res = await requestJson<{ data: TelegramGroupItem[] }>("/api/v1/admin/telegram-groups");
     return res.data || [];
   },
@@ -503,6 +566,7 @@ export const api = {
     specialization?: LocationCategory;
     is_active?: boolean;
   }): Promise<TelegramGroupItem> {
+    if (IS_DEMO_MODE) return demoApi.upsertTelegramGroup(payload);
     const res = await requestJson<{ data: TelegramGroupItem }>("/api/v1/admin/telegram-groups", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -517,6 +581,7 @@ export const api = {
       is_active?: boolean;
     }
   ): Promise<TelegramGroupItem> {
+    if (IS_DEMO_MODE) return demoApi.updateTelegramGroup(id, payload);
     const res = await requestJson<{ data: TelegramGroupItem }>(
       `/api/v1/admin/telegram-groups/${encodeURIComponent(id)}`,
       {
@@ -531,6 +596,7 @@ export const api = {
   async getAdminSLASummary(
     params: { from?: string; to?: string } = {}
   ): Promise<SLASummary> {
+    if (IS_DEMO_MODE) return demoApi.getAdminSLASummary();
     const qs = new URLSearchParams();
     if (params.from) qs.set("from", params.from);
     if (params.to) qs.set("to", params.to);
@@ -543,6 +609,7 @@ export const api = {
   async listNotifications(
     params: { unread_only?: boolean; page?: number; page_size?: number } = {}
   ): Promise<{ data: InAppNotificationItem[]; meta: InAppNotificationMeta }> {
+    if (IS_DEMO_MODE) return demoApi.listNotifications(params);
     const qs = new URLSearchParams();
     if (params.unread_only) qs.set("unread_only", "true");
     if (params.page) qs.set("page", String(params.page));
@@ -553,6 +620,7 @@ export const api = {
     );
   },
   async markNotificationRead(id: string): Promise<InAppNotificationItem> {
+    if (IS_DEMO_MODE) return demoApi.markNotificationRead(id);
     const res = await requestJson<{ data: InAppNotificationItem }>(
       `/api/v1/notifications/${encodeURIComponent(id)}/read`,
       {
