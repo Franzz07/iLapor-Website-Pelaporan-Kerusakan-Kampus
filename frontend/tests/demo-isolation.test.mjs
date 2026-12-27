@@ -136,14 +136,17 @@ test("3. Setiap method pada api.ts memiliki guard IS_DEMO_MODE dan handler BACKE
   }
 });
 
-test("4. Konfigurasi Netlify dan Next.js bebas URL localhost/ngrok hardcoded dan menjaga mode standalone lokal", () => {
+test("4. Konfigurasi Netlify static export dan Next.js bebas URL localhost/ngrok serta menjaga mode standalone lokal", () => {
   const netlifyToml = fs.readFileSync(path.join(repoRoot, "netlify.toml"), "utf8");
   assert.match(netlifyToml, /base\s*=\s*"frontend"/);
   assert.match(netlifyToml, /command\s*=\s*"npm run build"/);
-  assert.match(netlifyToml, /publish\s*=\s*"\.next"/);
+  assert.match(netlifyToml, /publish\s*=\s*"out"/);
+  assert.doesNotMatch(netlifyToml, /@netlify\/plugin-nextjs/);
 
   const nextConfig = fs.readFileSync(path.join(frontendRoot, "next.config.ts"), "utf8");
   assert.match(nextConfig, /process\.env\.NETLIFY === "true"/);
+  assert.match(nextConfig, /output:\s*"export"/);
+  assert.match(nextConfig, /trailingSlash:\s*true/);
   assert.match(nextConfig, /output:\s*"standalone"/);
 
   // Pastikan tidak ada URL localhost atau ngrok tertanam di frontend/src

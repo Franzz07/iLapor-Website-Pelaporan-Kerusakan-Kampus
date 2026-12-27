@@ -109,7 +109,7 @@ Setelah berjalan, buka aplikasi di `http://localhost:3000` dan hubungkan teknisi
 
 Untuk kebutuhan peninjauan antarmuka web secara publik tanpa menyalakan backend lokal, repositori ini menyediakan konfigurasi deployment **frontend-only** melalui [`netlify.toml`](netlify.toml):
 
-1. Hubungkan repositori GitHub ke Netlify (**Add new site -> Import an existing project**). Netlify otomatis membaca `base = "frontend"`, `command = "npm run build"`, dan `publish = ".next"`.
+1. Hubungkan repositori GitHub ke Netlify (**Add new site -> Import an existing project**). Netlify otomatis membaca `base = "frontend"`, `command = "npm run build"`, dan `publish = "out"` (static export Next.js tanpa server runtime).
 2. Tambahkan environment variable publik berikut di Netlify Site Configuration:
    - `NEXT_PUBLIC_DEMO_MODE=true`
 3. Deploy situs. Pada mode pratinjau ini:
